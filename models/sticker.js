@@ -1,27 +1,28 @@
 // commands/sticker.js
 const { AttachmentBuilder, PermissionFlagsBits } = require('discord.js');
 const sharp = require('sharp');
+const apng = require('sharp-apng');
 
 module.exports = {
     name: 'clone',
     alias: ['steal', 'take'],
-    description: 'Clone a sticker (static or animated GIF) and save it to the server',
+    description: 'Clone a sticker (static or animated GIF/APNG) and save it to the server',
     category: 'Sticker',
     usage: '!clone [name] | [tags]',
 
     async execute(message, args, client, prefix) {
         try {
-            // 1. Server-Check
+            // 1. Server check
             if (!message.guild) {
                 return message.reply('❌ **Error:** This command can only be used inside a server.');
             }
 
-            // 2. Ziel-Nachricht bestimmen
+            // 2. Determine target message
             const target = message.reference
                 ? await message.channel.messages.fetch(message.reference.messageId)
                 : message;
 
-            // 3. Anhang / Sticker finden
+            // 3. Find attachment / sticker
             let attachment = target.attachments?.first();
             let isDiscordSticker = false;
 
@@ -30,10 +31,9 @@ module.exports = {
                 if (sticker.format === 3) {
                     return message.reply('❌ **Error:** Lottie (JSON) stickers cannot be cloned.');
                 }
-                // format 1 = PNG, 2 = APNG (animated), 3 = Lottie
                 attachment = {
                     url: sticker.url,
-                    contentType: sticker.format === 2 ? 'image/apng' : 'image/png',
+                    contentType: sticker.format === 2 ? 'image/apng' : (sticker.format === 4 ? 'image/gif' : 'image/png'),
                     size: 0
                 };
                 isDiscordSticker = true;
@@ -45,17 +45,17 @@ module.exports = {
                 );
             }
 
-            // 4. Typ prüfen – jetzt auch GIF & APNG erlaubt
+            // 4. Type check
             const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/apng'];
             const isImage = attachment.contentType
                 ? allowedTypes.includes(attachment.contentType)
-                : true; // Discord-Sticker ohne contentType durchlassen
+                : true;
 
             if (!isImage) {
                 return message.reply('❌ **Error:** The file is not a supported image (PNG/JPG/WEBP/GIF).');
             }
 
-            // 5. Name & Tags
+            // 5. Parse name & tags
             let name = `clone_${Date.now()}`;
             let tags = '🎨';
             if (args.length > 0) {
@@ -73,28 +73,26 @@ module.exports = {
             if (!response.ok) throw new Error(`Download failed: ${response.statusText}`);
             const buffer = Buffer.from(await response.arrayBuffer());
 
-            // 7. Prüfen ob animiert (GIF oder APNG)
+            // 7. Detect animation (metadata.pages > 1 or GIF/APNG type)
             const metadata = await sharp(buffer, { animated: true }).metadata();
-            const isAnimated = (metadata.pages && metadata.pages > 1) || attachment.contentType === 'image/gif';
+            const isAnimated = (metadata.pages && metadata.pages > 1) ||
+                               attachment.contentType === 'image/gif' ||
+                               attachment.contentType === 'image/apng';
 
-            // 8. Resize auf 320x320 + als APNG (animiert) oder PNG (statisch) ausgeben
+            // 8. Resize & encode — key: use sharp-apng for animated images
             let resized;
             if (isAnimated) {
-                // Animiertes PNG (APNG) erstellen – Discord-Sticker-Standard
-                resized = await sharp(buffer, { animated: true })
+                // Resize first with sharp, then convert to APNG
+                const sharpInstance = sharp(buffer, { animated: true })
                     .resize(320, 320, {
                         fit: 'contain',
                         background: { r: 0, g: 0, b: 0, alpha: 0 }
-                    })
-                    .png({
-                        compressionLevel: 9,
-                        quality: 80,
-                        // Wichtig: diese Option erhält die Animation als APNG
-                        force: true
-                    })
-                    .toBuffer();
+                    });
+
+                // Core: generate animated PNG (APNG) instead of static PNG
+                resized = await apng.sharpToApng(sharpInstance);
             } else {
-                // Statisches PNG
+                // Static images use normal PNG
                 resized = await sharp(buffer)
                     .resize(320, 320, {
                         fit: 'contain',
@@ -104,21 +102,21 @@ module.exports = {
                     .toBuffer();
             }
 
-            // 9. Größe prüfen (512 KB Limit)
+            // 9. Size check (Discord limit 512 KB)
             if (resized.length > 512 * 1024) {
                 return message.reply(
-                    `❌ **Error:** Sticker is too large after compression (${(resized.length / 1024).toFixed(1)} KB). Discord limit is **512 KB**.`
+                    `❌ **Error:** Sticker is too large after compression (${(resized.length / 1024).toFixed(1)} KB). Discord limit is **512 KB**.\nTry a shorter GIF or a simpler image.`
                 );
             }
 
-            // 10. Berechtigung prüfen
+            // 10. Permission check
             if (!message.guild.members.me.permissions.has(PermissionFlagsBits.ManageGuildExpressions)) {
                 return message.reply(
                     '❌ **Error:** I need the **Manage Expressions** permission to save stickers.'
                 );
             }
 
-            // 11. Upload zum Server
+            // 11. Upload to server
             try {
                 const sticker = await message.guild.stickers.create({
                     file: resized,

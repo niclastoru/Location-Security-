@@ -1,6 +1,6 @@
+// commands/sticker.js
 const { AttachmentBuilder, PermissionFlagsBits } = require('discord.js');
 const sharp = require('sharp');
-const apng = require('sharp-apng');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -79,22 +79,25 @@ module.exports = {
                                attachment.contentType === 'image/gif' ||
                                attachment.contentType === 'image/apng';
 
-            // 7. Verarbeitung: Animiert → APNG über temporäre Datei; Statisch → PNG-Buffer
+            // 7. Verarbeitung
             let resizedBuffer;
             let tmpFilePath = null;
 
             if (isAnimated) {
-                // sharp-apng erfordert einen Dateipfad als Ausgabe
-                tmpFilePath = path.join(os.tmpdir(), `sticker_${Date.now()}.png`);
-                const sharpInstance = sharp(buffer, { animated: true })
+                // Statt APNG nutzen wir GIF (verhindert die Streifen-Bugs von sharp-apng)
+                resizedBuffer = await sharp(buffer, { animated: true })
                     .resize(320, 320, {
                         fit: 'contain',
                         background: { r: 0, g: 0, b: 0, alpha: 0 }
-                    });
+                    })
+                    .gif()
+                    .toBuffer();
 
-                await apng.sharpToApng(sharpInstance, tmpFilePath);
-                resizedBuffer = fs.readFileSync(tmpFilePath);
+                // Temporäre .gif Datei für den Upload erstellen
+                tmpFilePath = path.join(os.tmpdir(), `sticker_${Date.now()}.gif`);
+                fs.writeFileSync(tmpFilePath, resizedBuffer);
             } else {
+                // Statisches Bild als PNG
                 resizedBuffer = await sharp(buffer)
                     .resize(320, 320, {
                         fit: 'contain',
@@ -108,7 +111,7 @@ module.exports = {
             if (resizedBuffer.length > 512 * 1024) {
                 if (tmpFilePath && fs.existsSync(tmpFilePath)) fs.unlinkSync(tmpFilePath);
                 return message.reply(
-                    `❌ **Error:** Sticker is too large after compression (${(resizedBuffer.length / 1024).toFixed(1)} KB). Discord limit is **512 KB**.`
+                    `❌ **Error:** Sticker is too large (${(resizedBuffer.length / 1024).toFixed(1)} KB). Discord limit is **512 KB**.\nTry a shorter GIF.`
                 );
             }
 
@@ -123,8 +126,7 @@ module.exports = {
                 let sticker;
 
                 if (isAnimated && tmpFilePath) {
-                    // Schlüsselpunkt: Bei animierten Stickern den Dateipfad übergeben, nicht den Buffer!
-                    // So sendet discord.js den korrekten image/png-Typ und vermeidet Invalid Asset
+                    // Bei GIFs den Dateipfad übergeben (verhindert Discord API "Invalid Asset" Fehler)
                     sticker = await message.guild.stickers.create({
                         file: tmpFilePath,
                         name: safeName,
@@ -132,6 +134,7 @@ module.exports = {
                         description: `Cloned by ${message.author.tag} (animated)`
                     });
                 } else {
+                    // Statische PNGs können als Buffer hochgeladen werden
                     sticker = await message.guild.stickers.create({
                         file: resizedBuffer,
                         name: safeName,
@@ -141,13 +144,13 @@ module.exports = {
                 }
 
                 return message.reply({
-                    content: `✅ **${isAnimated ? 'Animated ' : ''}Sticker cloned and saved to server!**\n> **Name:** \`${sticker.name}\`\n> **Tags:** ${tags}\n> **Type:** ${isAnimated ? 'APNG (animated)' : 'PNG (static)'}\n> **ID:** \`${sticker.id}\``
+                    content: `✅ **${isAnimated ? 'Animated ' : ''}Sticker cloned and saved to server!**\n> **Name:** \`${sticker.name}\`\n> **Tags:** ${tags}\n> **Type:** ${isAnimated ? 'GIF (animated)' : 'PNG (static)'}\n> **ID:** \`${sticker.id}\``
                 });
 
             } catch (uploadError) {
                 console.error('Sticker upload failed:', uploadError);
                 // Fallback: Datei zurücksenden, wenn der Upload fehlschlägt
-                const file = new AttachmentBuilder(resizedBuffer, { name: `${safeName}.png` });
+                const file = new AttachmentBuilder(resizedBuffer, { name: isAnimated ? `${safeName}.gif` : `${safeName}.png` });
                 return message.reply({
                     content: `⚠️ **Could not save to server:** \`${uploadError.message}\`\nHere is the cloned sticker instead:`,
                     files: [file]

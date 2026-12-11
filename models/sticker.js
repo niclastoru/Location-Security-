@@ -18,12 +18,12 @@ module.exports = {
                 return message.reply('❌ **Error:** This command can only be used inside a server.');
             }
 
-            // Ziel-Nachricht bestimmen (Reply oder eigene Nachricht)
+            // 1. Ziel-Nachricht bestimmen (Reply oder eigene Nachricht)
             const target = message.reference
                 ? await message.channel.messages.fetch(message.reference.messageId)
                 : message;
 
-            // Anhang / Sticker finden
+            // 2. Anhang / Sticker finden
             let attachment = target.attachments?.first();
 
             if (!attachment && target.stickers?.size > 0) {
@@ -44,14 +44,14 @@ module.exports = {
                 );
             }
 
-            // Typ prüfen
+            // 3. Typ prüfen
             const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/apng'];
             const isImage = attachment.contentType ? allowedTypes.includes(attachment.contentType) : true;
             if (!isImage) {
                 return message.reply('❌ **Error:** The file is not a supported image (PNG/JPG/WEBP/GIF).');
             }
 
-            // Name & Tags aus Args
+            // 4. Name & Tags aus Args
             let name = `clone_${Date.now()}`;
             let tags = '🎨';
             if (args.length > 0) {
@@ -64,7 +64,7 @@ module.exports = {
             let safeName = name.replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 30);
             if (safeName.length < 2) safeName = `clone_${Date.now()}`.slice(0, 30);
 
-            // Download
+            // 5. Download
             const response = await fetch(attachment.url);
             if (!response.ok) throw new Error(`Download failed: ${response.statusText}`);
             const arrayBuffer = await response.arrayBuffer();
@@ -73,27 +73,29 @@ module.exports = {
             }
             const buffer = Buffer.from(arrayBuffer);
 
-            // Animation erkennen
+            // 6. Animation erkennen
             const metadata = await sharp(buffer, { animated: true }).metadata();
             const isAnimated = (metadata.pages && metadata.pages > 1) ||
                                attachment.contentType === 'image/gif' ||
                                attachment.contentType === 'image/apng';
 
-            let resized;
+            // 7. Verarbeitung: Animiert → APNG über temporäre Datei; Statisch → PNG-Buffer
+            let resizedBuffer;
+            let tmpFilePath = null;
+
             if (isAnimated) {
-                // sharp-apng erfordert einen Dateipfad → zuerst in temporäre Datei schreiben
-                const tmpPath = path.join(os.tmpdir(), `sticker_${Date.now()}.png`);
+                // sharp-apng erfordert einen Dateipfad als Ausgabe
+                tmpFilePath = path.join(os.tmpdir(), `sticker_${Date.now()}.png`);
                 const sharpInstance = sharp(buffer, { animated: true })
                     .resize(320, 320, {
                         fit: 'contain',
                         background: { r: 0, g: 0, b: 0, alpha: 0 }
                     });
 
-                await apng.sharpToApng(sharpInstance, tmpPath);
-                resized = fs.readFileSync(tmpPath);
-                fs.unlinkSync(tmpPath); // temporäre Datei aufräumen
+                await apng.sharpToApng(sharpInstance, tmpFilePath);
+                resizedBuffer = fs.readFileSync(tmpFilePath);
             } else {
-                resized = await sharp(buffer)
+                resizedBuffer = await sharp(buffer)
                     .resize(320, 320, {
                         fit: 'contain',
                         background: { r: 0, g: 0, b: 0, alpha: 0 }
@@ -102,41 +104,59 @@ module.exports = {
                     .toBuffer();
             }
 
-            if (!Buffer.isBuffer(resized)) {
-                throw new Error('Sticker processing failed: result is not a Buffer.');
-            }
-
-            // Größenprüfung (Discord-Limit 512 KB)
-            if (resized.length > 512 * 1024) {
+            // 8. Größenprüfung (Discord-Limit 512 KB)
+            if (resizedBuffer.length > 512 * 1024) {
+                if (tmpFilePath && fs.existsSync(tmpFilePath)) fs.unlinkSync(tmpFilePath);
                 return message.reply(
-                    `❌ **Error:** Sticker is too large after compression (${(resized.length / 1024).toFixed(1)} KB). Discord limit is **512 KB**.`
+                    `❌ **Error:** Sticker is too large after compression (${(resizedBuffer.length / 1024).toFixed(1)} KB). Discord limit is **512 KB**.`
                 );
             }
 
-            // Berechtigung prüfen
+            // 9. Berechtigung prüfen
             if (!message.guild.members.me.permissions.has(PermissionFlagsBits.ManageGuildExpressions)) {
+                if (tmpFilePath && fs.existsSync(tmpFilePath)) fs.unlinkSync(tmpFilePath);
                 return message.reply('❌ **Error:** I need the **Manage Expressions** permission to save stickers.');
             }
 
-            // Hochladen (Buffer wird direkt übergeben)
+            // 10. Hochladen
             try {
-                const sticker = await message.guild.stickers.create({
-                    file: resized,
-                    name: safeName,
-                    tags: tags,
-                    description: `Cloned by ${message.author.tag}${isAnimated ? ' (animated)' : ''}`
-                });
+                let sticker;
+
+                if (isAnimated && tmpFilePath) {
+                    // Schlüsselpunkt: Bei animierten Stickern den Dateipfad übergeben, nicht den Buffer!
+                    // So sendet discord.js den korrekten image/png-Typ und vermeidet Invalid Asset
+                    sticker = await message.guild.stickers.create({
+                        file: tmpFilePath,
+                        name: safeName,
+                        tags: tags,
+                        description: `Cloned by ${message.author.tag} (animated)`
+                    });
+                } else {
+                    sticker = await message.guild.stickers.create({
+                        file: resizedBuffer,
+                        name: safeName,
+                        tags: tags,
+                        description: `Cloned by ${message.author.tag}`
+                    });
+                }
 
                 return message.reply({
                     content: `✅ **${isAnimated ? 'Animated ' : ''}Sticker cloned and saved to server!**\n> **Name:** \`${sticker.name}\`\n> **Tags:** ${tags}\n> **Type:** ${isAnimated ? 'APNG (animated)' : 'PNG (static)'}\n> **ID:** \`${sticker.id}\``
                 });
+
             } catch (uploadError) {
                 console.error('Sticker upload failed:', uploadError);
-                const file = new AttachmentBuilder(resized, { name: `${safeName}.png` });
+                // Fallback: Datei zurücksenden, wenn der Upload fehlschlägt
+                const file = new AttachmentBuilder(resizedBuffer, { name: `${safeName}.png` });
                 return message.reply({
                     content: `⚠️ **Could not save to server:** \`${uploadError.message}\`\nHere is the cloned sticker instead:`,
                     files: [file]
                 });
+            } finally {
+                // Temporäre Datei aufräumen
+                if (tmpFilePath && fs.existsSync(tmpFilePath)) {
+                    try { fs.unlinkSync(tmpFilePath); } catch (e) {}
+                }
             }
 
         } catch (error) {

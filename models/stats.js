@@ -1,687 +1,248 @@
-const { EmbedBuilder } = require('discord.js');
+const sharp = require('sharp');
 
-// ⭐ HELPER: Build nice embeds with language support
-async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fields = [], replacements = {}) {
-    const lang = client?.languages?.get(guildId) || 'en';
-    
-    const colors = {
-        success: 0x57F287,
-        error: 0xED4245,
-        info: 0x5865F2,
-        warn: 0xFEE75C,
-        stats: 0x2F3136
-    };
-    
-    const titles = {
-        en: {
-            stats: 'Stats',
-            server_stats: 'Server Statistics',
-            rank: 'Rank',
-            top: 'Top',
-            error: 'Error',
-            info: 'Info',
-            loading_user: 'Generating user statistics...',
-            loading_server: 'Generating server statistics...',
-            loading_rank: 'Calculating ranking...',
-            loading_top: (limit) => `Calculating Top ${limit}...`
-        }
-    };
-    
-    const descriptions = {
-        en: {
-            stats_error: 'Could not generate stats!',
-            rank_error: 'Could not calculate ranking!',
-            top_error: 'Could not create top list!',
-            no_data: 'No data available.',
-            your_rank: (rank, amount, unit) => `**Your Rank:** #${rank} with **${amount}** ${unit}`,
-            lookback: (days) => `Last ${days} days • Ranking on this server`,
-            top_title: (type, limit) => `🏆 Top ${limit} - ${type === 'messages' ? 'Messages' : 'Voice Time'}`,
-            messages: 'Messages',
-            voice_time: 'Voice Time',
-            powered_by: (bot) => `Lookback: Last 14 days • Powered by ${bot}`
-        }
-    };
-    
-    const title = titles[lang]?.[titleKey] || titleKey;
-    let description = descriptions[lang]?.[descKey] || descKey;
-    
-    if (typeof description === 'function') {
-        if (Array.isArray(fields)) {
-            description = description(...fields);
-        } else {
-            description = description(fields);
-        }
-    } else {
-        for (const [key, value] of Object.entries(replacements)) {
-            description = description.replace(new RegExp(`{${key}}`, 'g'), value);
-        }
+const FONT = 'DejaVu Sans, sans-serif';
+const GREEN = '#3ba55d';
+const PINK = '#eb459e';
+const PERIODS = [1, 7, 14, 30];
+
+// ===================== DATEN =====================
+const day = (ago = 0) => new Date(Date.now() - ago * 864e5).toISOString().split('T')[0];
+
+// Supabase liefert max. 1000 Zeilen pro Abfrage
+async function fetchRows(supabase, table, columns, guildId, days, userId) {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+        let query = supabase.from(table).select(columns).eq('guild_id', guildId).gte('date', day(days - 1));
+        if (userId) query = query.eq('user_id', userId);
+        const { data, error } = await query.order('date').order('user_id').order('channel_id').range(from, from + 999);
+        if (error) throw new Error(error.message);
+        rows.push(...data);
+        if (data.length < 1000) return rows;
     }
-    
-    const embed = new EmbedBuilder()
-        .setColor(type === 'stats' ? 0x2F3136 : (colors[type] || 0x5865F2))
-        .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() });
-    
-    const emoji = type === 'success' ? '✅' : type === 'error' ? '❌' : type === 'warn' ? '⚠️' : '📊';
-    embed.setTitle(`${emoji} ${title}`);
-    embed.setDescription(description);
-    
-    if (userId) {
-        const user = await client.users.fetch(userId).catch(() => null);
-        if (user) {
-            embed.setFooter({ text: user.tag, iconURL: user.displayAvatarURL() });
-        }
-    }
-    embed.setTimestamp();
-    
-    if (Array.isArray(fields) && fields.length > 0 && fields[0] && typeof fields[0] === 'object') {
-        embed.addFields(fields);
-    }
-    
-    return embed;
 }
 
-module.exports = {
-    category: 'Stats',
-    subCommands: {
-        
-        // ========== STATS ==========
-        stats: {
-            aliases: ['serverstats', 'ranking', 'statistics'],
-            description: 'Shows statistics (User or Server)',
-            category: 'Stats',
-            async execute(message, args, { client, supabase }) {
-                const type = args[0]?.toLowerCase();
-                
-                // Server Stats
-                if (type === 'server' || type === 'guild') {
-                    return await generateServerStats(message, args, client, supabase);
-                }
-                
-                // User Stats (Default)
-                const target = message.mentions.users.first() || 
-                               (args[0] && !isNaN(args[0]) ? await client.users.fetch(args[0]).catch(() => null) : null) || 
-                               message.author;
-                const period = args[1]?.toLowerCase() || '14d';
-                
-                const loadingMsg = await message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'info', 'stats', 'loading_user')] 
-                });
-                
-                try {
-                    const days = period === '1d' ? 1 : period === '7d' ? 7 : period === '30d' ? 30 : 14;
-                    const stats = await collectUserStats(message.guild.id, target.id, days, supabase, client);
-                    
-                    const embed = new EmbedBuilder()
-                        .setColor(0x2F3136)
-                        .setAuthor({ name: target.username, iconURL: target.displayAvatarURL() })
-                        .setTitle(`📊 Stats for ${target.username}`)
-                        .addFields([
-                            { name: '📊 Messages (1d)', value: `${stats.messages['1d'] || 0}`, inline: true },
-                            { name: '📊 Messages (7d)', value: `${stats.messages['7d'] || 0}`, inline: true },
-                            { name: '📊 Messages (14d)', value: `${stats.messages['14d'] || 0}`, inline: true },
-                            { name: '📊 Messages (30d)', value: `${stats.messages['30d'] || 0}`, inline: true },
-                            { name: '🎤 Voice (1d)', value: formatVoice(stats.voice['1d']), inline: true },
-                            { name: '🎤 Voice (7d)', value: formatVoice(stats.voice['7d']), inline: true },
-                            { name: '🎤 Voice (14d)', value: formatVoice(stats.voice['14d']), inline: true },
-                            { name: '🎤 Voice (30d)', value: formatVoice(stats.voice['30d']), inline: true },
-                            { name: '💬 Top Channel', value: stats.topMsgChannel ? `#${stats.topMsgChannel.name}: ${stats.topMsgChannel.count}` : 'No Data', inline: true },
-                            { name: '🎤 Top Voice', value: stats.topVoiceChannel ? `#${stats.topVoiceChannel.name}: ${formatVoice(stats.topVoiceChannel.duration)}` : 'No Data', inline: true }
-                        ])
-                        .setFooter({ text: `Lookback: Last ${days} days • Powered by ${client.user.username}` })
-                        .setTimestamp();
-                    
-                    await loadingMsg.edit({ embeds: [embed] });
-                    
-                } catch (error) {
-                    console.error('Stats error:', error);
-                    await loadingMsg.edit({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'error', 'stats_error')] 
-                    });
-                }
-            }
-        },
-        
-        // ========== RANK ==========
-        rank: {
-            aliases: ['levelstats', 'userstats'],
-            description: 'Shows user ranking statistics',
-            category: 'Stats',
-            async execute(message, args, { client, supabase }) {
-                const target = message.mentions.users.first() || message.author;
-                const type = args[0]?.toLowerCase() || 'messages';
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
-                const loadingMsg = await message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'info', 'rank', 'loading_rank')] 
-                });
-                
-                try {
-                    const ranking = await getUserRanking(message.guild.id, target.id, type, supabase, client, lang);
-                    
-                    const embed = new EmbedBuilder()
-                        .setColor(0x2F3136)
-                        .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-                        .setTitle(`🏆 ${type === 'messages' ? 'Messages' : 'Voice'} Ranking`)
-                        .setDescription(ranking)
-                        .setFooter({ text: `Last 14 days • Ranking on this server` })
-                        .setTimestamp();
-                    
-                    await loadingMsg.edit({ embeds: [embed] });
-                    
-                } catch (error) {
-                    console.error('Rank error:', error);
-                    await loadingMsg.edit({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'error', 'rank_error')] 
-                    });
-                }
-            }
-        },
-        
-        // ========== TOP ==========
-        top: {
-            aliases: ['leaderboard', 'topusers'],
-            description: 'Shows top users by messages/voice',
-            category: 'Stats',
-            async execute(message, args, { client, supabase }) {
-                const type = args[0]?.toLowerCase() || 'messages';
-                const limit = Math.min(parseInt(args[1]) || 10, 25);
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
-                const loadingMsg = await message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'info', 'top', 'loading_top', [limit])] 
-                });
-                
-                try {
-                    const topUsers = await getTopUsers(message.guild.id, type, limit, 14, supabase, client, lang);
-                    
-                    const embed = new EmbedBuilder()
-                        .setColor(0x2F3136)
-                        .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-                        .setTitle(`🏆 Top ${limit} - ${type === 'messages' ? 'Messages' : 'Voice Time'}`)
-                        .setDescription(topUsers)
-                        .setFooter({ text: `Last 14 days` })
-                        .setTimestamp();
-                    
-                    await loadingMsg.edit({ embeds: [embed] });
-                    
-                } catch (error) {
-                    console.error('Top error:', error);
-                    await loadingMsg.edit({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'error', 'top_error')] 
-                    });
-                }
-            }
-        }
-    }
+const sum = (rows, field, days) =>
+    rows.reduce((total, r) => (r.date >= day(days - 1) ? total + r[field] : total), 0);
+const perDay = (rows, field, days) => Array.from({ length: days }, (_, i) =>
+    rows.reduce((total, r) => (r.date === day(days - 1 - i) ? total + r[field] : total), 0));
+
+function ranking(rows, key, field) {
+    const totals = new Map();
+    for (const r of rows) totals.set(r[key], (totals.get(r[key]) || 0) + r[field]);
+    return [...totals].sort((a, b) => b[1] - a[1]);
+}
+
+const voiceText = s => (s ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : '0h');
+
+// ===================== ZEICHNEN =====================
+const clean = (value, max = 28) => {
+    const s = String(value).replace(/[\p{Extended_Pictographic}\p{Cc}\uFE0F\u200D]/gu, '').trim() || 'Unknown';
+    const chars = [...s];
+    return (chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : s)
+        .replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 };
 
-// ⭐ HELPER: Format voice time
-function formatVoice(seconds) {
-    if (!seconds) return '0h';
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    return `${hours}h ${minutes}m`;
+const text = (x, y, value, { size = 18, color = '#ffffff', bold = false, anchor = 'start' } = {}) =>
+    `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" fill="${color}" font-weight="${bold ? 700 : 400}" text-anchor="${anchor}">${value}</text>`;
+const rect = (x, y, w, h, color, radius = 14) =>
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${radius}" fill="${color}"/>`;
+
+function panel(x, y, w, h, title, lines) {
+    return rect(x, y, w, h, '#2b2d31') + text(x + 18, y + 32, title, { size: 19, bold: true }) +
+        lines.map(([label, value], i) => {
+            const top = y + 48 + i * 40;
+            return rect(x + 12, top, w - 24, 34, '#1e1f22', 8) +
+                text(x + 24, top + 23, label, { size: 15, color: '#b5bac1' }) +
+                text(x + w - 24, top + 23, value, { size: 15, bold: true, anchor: 'end' });
+        }).join('');
 }
 
-// ⭐ GENERATE SERVER STATS (Text-based)
-async function generateServerStats(message, args, client, supabase) {
-    const period = args[1]?.toLowerCase() || '14d';
-    
-    const loadingMsg = await message.reply({ 
-        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'info', 'server_stats', 'loading_server')] 
-    });
-    
-    try {
-        const days = period === '1d' ? 1 : period === '7d' ? 7 : period === '30d' ? 30 : 14;
-        const stats = await collectServerStats(message.guild.id, days, supabase, client);
-        
-        const embed = new EmbedBuilder()
-            .setColor(0x2F3136)
-            .setAuthor({ name: message.guild.name, iconURL: message.guild.iconURL() })
-            .setTitle(`📊 Server Statistics`)
-            .setDescription(`**Lookback:** Last ${days} days`)
-            .addFields([
-                { name: '👥 Members', value: `${stats.totalMembers}`, inline: true },
-                { name: '🟢 Online', value: `${stats.onlineMembers}`, inline: true },
-                { name: '🤖 Bots', value: `${stats.botCount}`, inline: true },
-                { name: '📊 Messages (1d)', value: `${stats.messages['1d'] || 0}`, inline: true },
-                { name: '📊 Messages (7d)', value: `${stats.messages['7d'] || 0}`, inline: true },
-                { name: '📊 Messages (14d)', value: `${stats.messages['14d'] || 0}`, inline: true },
-                { name: '🎤 Voice (1d)', value: formatVoice(stats.voice['1d']), inline: true },
-                { name: '🎤 Voice (7d)', value: formatVoice(stats.voice['7d']), inline: true },
-                { name: '🎤 Voice (14d)', value: formatVoice(stats.voice['14d']), inline: true }
-            ])
-            .setFooter({ text: `Powered by ${client.user.username}` })
-            .setTimestamp();
-        
-        await loadingMsg.edit({ embeds: [embed] });
-        
-    } catch (error) {
-        console.error('Server stats error:', error);
-        await loadingMsg.edit({ 
-            embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'error', 'stats_error')] 
-        });
-    }
+function chart(x, y, w, h, title, values, color, format) {
+    const max = Math.max(...values, 1);
+    const step = (w - 36) / values.length;
+    const bars = values.map((v, i) => {
+        const height = v ? Math.max((v / max) * (h - 80), 3) : 1;
+        return rect(x + 18 + i * step, y + h - 30 - height, Math.max(step - 4, 3), height, color, 3);
+    }).join('');
+    return rect(x, y, w, h, '#2b2d31') + text(x + 18, y + 30, title, { size: 17, bold: true }) +
+        text(x + w - 18, y + 30, `max ${format(max)}`, { size: 13, color: '#949ba4', anchor: 'end' }) + bars +
+        text(x + 18, y + h - 10, day(values.length - 1), { size: 12, color: '#949ba4' }) +
+        text(x + w - 18, y + h - 10, day(), { size: 12, color: '#949ba4', anchor: 'end' });
 }
 
-// ⭐ Collect server stats
-async function collectServerStats(guildId, days, supabase, client) {
-    const since = new Date();
-    since.setDate(since.getDate() - days);
-    const sinceStr = since.toISOString().split('T')[0];
-    
-    const { data: msgStats } = await supabase
-        .from('message_stats')
-        .select('message_count, date')
-        .eq('guild_id', guildId)
-        .gte('date', sinceStr);
-    
-    const { data: voiceStats } = await supabase
-        .from('voice_stats')
-        .select('duration, date')
-        .eq('guild_id', guildId)
-        .gte('date', sinceStr);
-    
-    const messagesByDay = { '1d': 0, '7d': 0, '14d': 0, '30d': 0 };
-    const voiceByDay = { '1d': 0, '7d': 0, '14d': 0, '30d': 0 };
-    const now = new Date();
-    
-    if (msgStats) {
-        msgStats.forEach(s => {
-            const date = new Date(s.date);
-            const diffDays = Math.floor((now - date) / (1000 * 60 * 60 * 24));
-            
-            if (diffDays < 1) messagesByDay['1d'] += s.message_count;
-            if (diffDays < 7) messagesByDay['7d'] += s.message_count;
-            if (diffDays < 14) messagesByDay['14d'] += s.message_count;
-            messagesByDay['30d'] += s.message_count;
-        });
-    }
-    
-    if (voiceStats) {
-        voiceStats.forEach(s => {
-            const date = new Date(s.date);
-            const diffDays = Math.floor((now - date) / (1000 * 60 * 60 * 24));
-            
-            if (diffDays < 1) voiceByDay['1d'] += s.duration;
-            if (diffDays < 7) voiceByDay['7d'] += s.duration;
-            if (diffDays < 14) voiceByDay['14d'] += s.duration;
-            voiceByDay['30d'] += s.duration;
-        });
-    }
-    
-    const guild = client.guilds.cache.get(guildId);
-    const totalMembers = guild?.memberCount || 0;
-    const onlineMembers = guild?.members.cache.filter(m => m.presence?.status === 'online').size || 0;
-    const botCount = guild?.members.cache.filter(m => m.user.bot).size || 0;
-    const humanCount = totalMembers - botCount;
-    
-    return {
-        messages: messagesByDay,
-        voice: voiceByDay,
-        totalMembers,
-        onlineMembers,
-        botCount,
-        humanCount
-    };
-}
-
-// ⭐ Collect user stats
-async function collectUserStats(guildId, userId, days, supabase, client) {
-    const since = new Date();
-    since.setDate(since.getDate() - days);
-    const sinceStr = since.toISOString().split('T')[0];
-    
-    const { data: msgStats } = await supabase
-        .from('message_stats')
-        .select('channel_id, message_count')
-        .eq('guild_id', guildId)
-        .eq('user_id', userId)
-        .gte('date', sinceStr);
-    
-    const { data: voiceStats } = await supabase
-        .from('voice_stats')
-        .select('channel_id, duration')
-        .eq('guild_id', guildId)
-        .eq('user_id', userId)
-        .gte('date', sinceStr);
-    
-    const messagesByDay = { '1d': 0, '7d': 0, '14d': 0, '30d': 0 };
-    const voiceByDay = { '1d': 0, '7d': 0, '14d': 0, '30d': 0 };
-    const now = new Date();
-    
-    if (msgStats) {
-        msgStats.forEach(s => {
-            const date = new Date(s.date);
-            const diffDays = Math.floor((now - date) / (1000 * 60 * 60 * 24));
-            
-            if (diffDays < 1) messagesByDay['1d'] += s.message_count;
-            if (diffDays < 7) messagesByDay['7d'] += s.message_count;
-            if (diffDays < 14) messagesByDay['14d'] += s.message_count;
-            messagesByDay['30d'] += s.message_count;
-        });
-    }
-    
-    if (voiceStats) {
-        voiceStats.forEach(s => {
-            const date = new Date(s.date);
-            const diffDays = Math.floor((now - date) / (1000 * 60 * 60 * 24));
-            
-            if (diffDays < 1) voiceByDay['1d'] += s.duration;
-            if (diffDays < 7) voiceByDay['7d'] += s.duration;
-            if (diffDays < 14) voiceByDay['14d'] += s.duration;
-            voiceByDay['30d'] += s.duration;
-        });
-    }
-    
-    // Top channels
-    const channelMessages = new Map();
-    if (msgStats) {
-        msgStats.forEach(s => {
-            const current = channelMessages.get(s.channel_id) || 0;
-            channelMessages.set(s.channel_id, current + s.message_count);
-        });
-    }
-    
-    const topMsgChannels = Array.from(channelMessages.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 1);
-    
-    const channelVoice = new Map();
-    if (voiceStats) {
-        voiceStats.forEach(s => {
-            const current = channelVoice.get(s.channel_id) || 0;
-            channelVoice.set(s.channel_id, current + s.duration);
-        });
-    }
-    
-    const topVoiceChannels = Array.from(channelVoice.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 1);
-    
-    // Get channel names
-    const channelNames = new Map();
-    const { data: savedNames } = await supabase
-        .from('channel_names')
-        .select('channel_id, channel_name')
-        .eq('guild_id', guildId);
-    
-    if (savedNames) {
-        savedNames.forEach(c => channelNames.set(c.channel_id, c.channel_name));
-    }
-    
-    for (const [channelId] of [...topMsgChannels, ...topVoiceChannels]) {
-        if (!channelNames.has(channelId)) {
-            const channel = client.channels.cache.get(channelId);
-            channelNames.set(channelId, channel?.name || 'Deleted Channel');
+async function render(width, height, title, subtitle, body, iconUrl) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+        ${rect(0, 0, width, height, '#111214', 24)}
+        ${text(iconUrl ? 126 : 30, 56, title, { size: 30, bold: true })}
+        ${text(iconUrl ? 126 : 30, 86, subtitle, { size: 16, color: '#949ba4' })}
+        ${body}</svg>`;
+    const layers = [];
+    if (iconUrl) {
+        try {
+            const res = await fetch(iconUrl, { signal: AbortSignal.timeout(5000) });
+            const circle = Buffer.from('<svg width="80" height="80"><circle cx="40" cy="40" r="40"/></svg>');
+            const avatar = await sharp(Buffer.from(await res.arrayBuffer())).resize(80, 80)
+                .composite([{ input: circle, blend: 'dest-in' }]).png().toBuffer();
+            layers.push({ input: avatar, left: 30, top: 22 });
+        } catch {
+            // Karte ohne Bild anzeigen
         }
     }
-    
-    return {
-        messages: messagesByDay,
-        voice: voiceByDay,
-        topMsgChannel: topMsgChannels[0] ? {
-            name: channelNames.get(topMsgChannels[0][0]) || 'Deleted Channel',
-            count: topMsgChannels[0][1]
-        } : null,
-        topVoiceChannel: topVoiceChannels[0] ? {
-            name: channelNames.get(topVoiceChannels[0][0]) || 'Deleted Channel',
-            duration: topVoiceChannels[0][1]
-        } : null
+    return sharp(Buffer.from(svg)).composite(layers).png().toBuffer();
+}
+
+function overviewCard({ title, subtitle, iconUrl, messages, voice, days, extraTitle, extra }) {
+    const body =
+        panel(30, 125, 300, 220, 'Messages', PERIODS.map(p => [`${p}d`, String(sum(messages, 'message_count', p))])) +
+        panel(350, 125, 300, 220, 'Voice', PERIODS.map(p => [`${p}d`, voiceText(sum(voice, 'duration', p))])) +
+        panel(670, 125, 300, 220, extraTitle, extra) +
+        chart(30, 365, 460, 210, `Messages (${days}d)`, perDay(messages, 'message_count', days), GREEN, String) +
+        chart(510, 365, 460, 210, `Voice (${days}d)`, perDay(voice, 'duration', days), PINK, voiceText);
+    return render(1000, 600, title, subtitle, body, iconUrl);
+}
+
+async function leaderboardCard(guild, title, subtitle, entries, isVoice, highlightId) {
+    const ids = entries.map(([, id]) => id);
+    const members = ids.length ? await guild.members.fetch({ user: ids }).catch(() => null) : null;
+    const max = Math.max(...entries.map(([, , value]) => value), 1);
+    const body = entries.map(([place, id, value], i) => {
+        const y = 115 + i * 48;
+        return rect(30, y, 840, 40, id === highlightId ? '#404249' : '#2b2d31', 8) +
+            rect(30, y + 36, (value / max) * 840, 4, isVoice ? PINK : GREEN, 2) +
+            text(48, y + 26, `#${place}`, { bold: true }) +
+            text(115, y + 26, clean(members?.get(id)?.displayName || 'Left the server')) +
+            text(852, y + 26, isVoice ? voiceText(value) : `${value} messages`, { bold: true, anchor: 'end' });
+    }).join('') || text(30, 140, 'No data yet.');
+    return render(900, Math.max(180, 135 + entries.length * 48), title, subtitle, body);
+}
+
+// ===================== BEFEHLE =====================
+const parseDays = args => Number(args.find(a => /^(1|7|14|30)d$/i.test(a))?.slice(0, -1)) || 14;
+const isVoiceType = args => args.some(a => ['voice', 'vc'].includes(a.toLowerCase()));
+
+async function sendImage(message, create) {
+    await message.channel.sendTyping().catch(() => {});
+    try {
+        const image = await create();
+        await message.reply({ files: [{ attachment: image, name: 'stats.png' }], allowedMentions: { repliedUser: false } });
+    } catch (error) {
+        console.error('Stats error:', error);
+        await message.reply('❌ Could not create the stats image.').catch(() => {});
+    }
+}
+
+async function serverCard(message, args, supabase) {
+    const { guild } = message;
+    const days = parseDays(args);
+    const [messages, voice] = await Promise.all([
+        fetchRows(supabase, 'message_stats', 'user_id, channel_id, message_count, date', guild.id, 30),
+        fetchRows(supabase, 'voice_stats', 'user_id, channel_id, duration, date', guild.id, 30)
+    ]);
+    const online = guild.members.cache.filter(m => m.presence && m.presence.status !== 'offline').size;
+    return overviewCard({
+        title: clean(guild.name), subtitle: 'Server statistics', iconUrl: guild.iconURL({ extension: 'png', size: 128 }),
+        messages, voice, days, extraTitle: 'Members',
+        extra: [['Total', String(guild.memberCount)], ['Online', String(online)],
+            ['Bots', String(guild.members.cache.filter(m => m.user.bot).size)], ['Boosts', String(guild.premiumSubscriptionCount || 0)]]
+    });
+}
+
+async function userCard(message, args, client, supabase) {
+    const { guild } = message;
+    const id = args.map(a => a.match(/^(?:<@!?)?(\d{17,20})>?$/)?.[1]).find(Boolean) || message.author.id;
+    const user = await client.users.fetch(id);
+    const days = parseDays(args);
+    const [messages, voice] = await Promise.all([
+        fetchRows(supabase, 'message_stats', 'user_id, channel_id, message_count, date', guild.id, 30, id),
+        fetchRows(supabase, 'voice_stats', 'user_id, channel_id, duration, date', guild.id, 30, id)
+    ]);
+    const inPeriod = r => r.date >= day(days - 1);
+    const top = (rows, field, format) => {
+        const [first] = ranking(rows.filter(inPeriod), 'channel_id', field);
+        return first ? [clean(guild.channels.cache.get(first[0])?.name || 'deleted', 14), format(first[1])] : ['-', '-'];
     };
+    const [textName, textValue] = top(messages, 'message_count', String);
+    const [voiceName, voiceValue] = top(voice, 'duration', voiceText);
+    return overviewCard({
+        title: clean(user.username), subtitle: clean(guild.name, 50),
+        iconUrl: user.displayAvatarURL({ extension: 'png', size: 128 }),
+        messages, voice, days, extraTitle: `Top Channels (${days}d)`,
+        extra: [[`# ${textName}`, textValue], [`VC ${voiceName}`, voiceValue]]
+    });
 }
 
-// ⭐ User ranking
-async function getUserRanking(guildId, userId, type, supabase, client, lang) {
-    const since = new Date();
-    since.setDate(since.getDate() - 14);
-    const sinceStr = since.toISOString().split('T')[0];
-    
-    if (type === 'messages') {
-        const { data } = await supabase
-            .from('message_stats')
-            .select('user_id, message_count')
-            .eq('guild_id', guildId)
-            .gte('date', sinceStr);
-        
-        if (!data) return 'No data available.';
-        
-        const userTotals = new Map();
-        data.forEach(d => {
-            const current = userTotals.get(d.user_id) || 0;
-            userTotals.set(d.user_id, current + d.message_count);
-        });
-        
-        const sorted = Array.from(userTotals.entries()).sort((a, b) => b[1] - a[1]);
-        const userRank = sorted.findIndex(([id]) => id === userId) + 1;
-        const userTotal = userTotals.get(userId) || 0;
-        
-        const ranking = sorted.slice(0, 10).map(([id, count], i) => {
-            const isUser = id === userId;
-            return `${isUser ? '**➤**' : '  '} ${i+1}. <@${id}>: ${count} messages${isUser ? ' **← YOU**' : ''}`;
-        }).join('\n');
-        
-        return `**Your Rank:** #${userRank} with **${userTotal}** messages\n\n${ranking}`;
-        
-    } else {
-        const { data } = await supabase
-            .from('voice_stats')
-            .select('user_id, duration')
-            .eq('guild_id', guildId)
-            .gte('date', sinceStr);
-        
-        if (!data) return 'No data available.';
-        
-        const userTotals = new Map();
-        data.forEach(d => {
-            const current = userTotals.get(d.user_id) || 0;
-            userTotals.set(d.user_id, current + d.duration);
-        });
-        
-        const sorted = Array.from(userTotals.entries()).sort((a, b) => b[1] - a[1]);
-        const userRank = sorted.findIndex(([id]) => id === userId) + 1;
-        const userTotal = userTotals.get(userId) || 0;
-        const hours = Math.floor(userTotal / 3600);
-        const minutes = Math.floor((userTotal % 3600) / 60);
-        
-        const ranking = sorted.slice(0, 10).map(([id, secs], i) => {
-            const isUser = id === userId;
-            const hrs = Math.floor(secs / 3600);
-            const mins = Math.floor((secs % 3600) / 60);
-            return `${isUser ? '**➤**' : '  '} ${i+1}. <@${id}>: ${hrs}h ${mins}m${isUser ? ' **← YOU**' : ''}`;
-        }).join('\n');
-        
-        return `**Your Rank:** #${userRank} with **${hours}h ${minutes}m**\n\n${ranking}`;
-    }
+async function board(message, args, supabase, limit, userId) {
+    const isVoice = isVoiceType(args);
+    const field = isVoice ? 'duration' : 'message_count';
+    const days = parseDays(args);
+    const rows = await fetchRows(supabase, isVoice ? 'voice_stats' : 'message_stats',
+        `user_id, channel_id, ${field}, date`, message.guild.id, days);
+    const all = ranking(rows, 'user_id', field).map(([id, value], i) => [i + 1, id, value]);
+    const entries = all.slice(0, limit);
+    // eigene Platzierung anhängen, falls nicht in der Liste
+    const own = all.find(([, id]) => id === userId);
+    if (own && own[0] > limit) entries.push(own);
+    return leaderboardCard(message.guild, `${isVoice ? 'Voice' : 'Message'} Ranking`,
+        `${clean(message.guild.name, 50)} • last ${days} days`, entries, isVoice, userId);
 }
 
-// ⭐ Top users
-async function getTopUsers(guildId, type, limit, days, supabase, client, lang) {
-    const since = new Date();
-    since.setDate(since.getDate() - days);
-    const sinceStr = since.toISOString().split('T')[0];
-    
-    if (type === 'messages') {
-        const { data } = await supabase
-            .from('message_stats')
-            .select('user_id, message_count')
-            .eq('guild_id', guildId)
-            .gte('date', sinceStr);
-        
-        if (!data) return 'No data available.';
-        
-        const userTotals = new Map();
-        data.forEach(d => {
-            const current = userTotals.get(d.user_id) || 0;
-            userTotals.set(d.user_id, current + d.message_count);
-        });
-        
-        const sorted = Array.from(userTotals.entries())
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, limit);
-        
-        return sorted.map(([id, count], i) => {
-            const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i+1}.`;
-            return `${medal} <@${id}>: **${count}** messages`;
-        }).join('\n');
-        
-    } else {
-        const { data } = await supabase
-            .from('voice_stats')
-            .select('user_id, duration')
-            .eq('guild_id', guildId)
-            .gte('date', sinceStr);
-        
-        if (!data) return 'No data available.';
-        
-        const userTotals = new Map();
-        data.forEach(d => {
-            const current = userTotals.get(d.user_id) || 0;
-            userTotals.set(d.user_id, current + d.duration);
-        });
-        
-        const sorted = Array.from(userTotals.entries())
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, limit);
-        
-        return sorted.map(([id, secs], i) => {
-            const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i+1}.`;
-            const hours = Math.floor(secs / 3600);
-            const minutes = Math.floor((secs % 3600) / 60);
-            return `${medal} <@${id}>: **${hours}h ${minutes}m**`;
-        }).join('\n');
-    }
-}
+const command = (description, aliases, execute) => ({ aliases, description, category: 'Stats', execute });
 
-// ========== TRACKING HANDLERS (REPARIERT) ==========
+const subCommands = {
+    stats: command('Stats image: [@user|server] [1d|7d|14d|30d]', ['serverstats', 'statistics'],
+        (message, args, { client, supabase }) => sendImage(message, () =>
+            ['server', 'guild'].includes(args[0]?.toLowerCase()) || /serverstats/i.test(message.content.split(/ +/)[0])
+                ? serverCard(message, args, supabase)
+                : userCard(message, args, client, supabase))),
 
+    rank: command('Your ranking: [voice] [@user]', ['levelstats', 'userstats', 'ranking'],
+        (message, args, { supabase }) => sendImage(message, () =>
+            board(message, args, supabase, 10, message.mentions.users.first()?.id || message.author.id))),
+
+    top: command('Leaderboard: [voice] [amount]', ['leaderboard', 'topusers'],
+        (message, args, { supabase }) => sendImage(message, () => {
+            const amount = Number(args.find(a => /^\d{1,2}$/.test(a))) || 10;
+            return board(message, args, supabase, Math.min(Math.max(amount, 1), 20));
+        }))
+};
+
+// ===================== TRACKING (wird von index.js genutzt) =====================
 async function trackMessage(message, supabase) {
     if (message.author.bot || !message.guild) return;
-    
-    const today = new Date().toISOString().split('T')[0];
-    
-    try {
-        const { data } = await supabase
-            .from('message_stats')
-            .select('message_count')
-            .eq('guild_id', message.guild.id)
-            .eq('user_id', message.author.id)
-            .eq('channel_id', message.channel.id)
-            .eq('date', today)
-            .single();
-        
-        if (data) {
-            await supabase
-                .from('message_stats')
-                .update({ message_count: data.message_count + 1 })
-                .eq('guild_id', message.guild.id)
-                .eq('user_id', message.author.id)
-                .eq('channel_id', message.channel.id)
-                .eq('date', today);
-        } else {
-            await supabase
-                .from('message_stats')
-                .insert({
-                    guild_id: message.guild.id,
-                    user_id: message.author.id,
-                    channel_id: message.channel.id,
-                    message_count: 1,
-                    date: today
-                });
-        }
-        
-        await supabase
-            .from('channel_names')
-            .upsert({
-                guild_id: message.guild.id,
-                channel_id: message.channel.id,
-                channel_name: message.channel.name
-            });
-    } catch (error) {
-        console.error('Tracking error:', error);
-    }
+    const match = {
+        guild_id: message.guild.id, user_id: message.author.id,
+        channel_id: message.channel.id, date: day()
+    };
+    const { data } = await supabase.from('message_stats').select('message_count').match(match).maybeSingle();
+    const { error } = data
+        ? await supabase.from('message_stats').update({ message_count: data.message_count + 1 }).match(match)
+        : await supabase.from('message_stats').insert({ ...match, message_count: 1 });
+    if (error) console.error('Tracking error:', error.message);
+    await supabase.from('channel_names').upsert({
+        guild_id: message.guild.id, channel_id: message.channel.id, channel_name: message.channel.name
+    });
 }
 
-// ⭐ FIX: trackVoiceStart benutzt jetzt try/catch statt .catch()
-async function trackVoiceStart(state, supabase) {
-    if (!state.channel || !state.member) return;
-    
-    const voiceConnections = getVoiceConnections();
-    voiceConnections.set(state.id, {
-        channelId: state.channel.id,
-        guildId: state.guild.id,
-        startTime: Date.now()
-    });
-    
-    try {
-        await supabase.from('channel_names').upsert({
-            guild_id: state.guild.id,
-            channel_id: state.channel.id,
-            channel_name: state.channel.name
-        });
-    } catch (error) {
-        console.error('Channel name tracking error:', error);
-    }
+const sessions = new Map();
+
+async function trackVoiceStart(state) {
+    if (!state.channelId || state.member?.user.bot) return;
+    sessions.set(`${state.guild.id}:${state.id}`, { channelId: state.channelId, start: Date.now() });
 }
 
 async function trackVoiceEnd(state, supabase) {
-    const voiceConnections = getVoiceConnections();
-    const connection = voiceConnections.get(state.id);
-    if (!connection) return;
-    
-    const duration = Math.floor((Date.now() - connection.startTime) / 1000);
-    if (duration < 10) {
-        voiceConnections.delete(state.id);
-        return;
-    }
-    
-    const today = new Date().toISOString().split('T')[0];
-    
-    try {
-        const { data } = await supabase
-            .from('voice_stats')
-            .select('duration')
-            .eq('guild_id', connection.guildId)
-            .eq('user_id', state.id)
-            .eq('channel_id', connection.channelId)
-            .eq('date', today)
-            .single();
-        
-        if (data) {
-            await supabase
-                .from('voice_stats')
-                .update({ duration: data.duration + duration })
-                .eq('guild_id', connection.guildId)
-                .eq('user_id', state.id)
-                .eq('channel_id', connection.channelId)
-                .eq('date', today);
-        } else {
-            await supabase
-                .from('voice_stats')
-                .insert({
-                    guild_id: connection.guildId,
-                    user_id: state.id,
-                    channel_id: connection.channelId,
-                    duration: duration,
-                    date: today
-                });
-        }
-    } catch (error) {
-        console.error('Voice tracking error:', error);
-    }
-    
-    voiceConnections.delete(state.id);
+    const key = `${state.guild.id}:${state.id}`;
+    const session = sessions.get(key);
+    sessions.delete(key);
+    const duration = session ? Math.floor((Date.now() - session.start) / 1000) : 0;
+    if (duration < 10) return;
+
+    const match = { guild_id: state.guild.id, user_id: state.id, channel_id: session.channelId, date: day() };
+    const { data } = await supabase.from('voice_stats').select('duration').match(match).maybeSingle();
+    const { error } = data
+        ? await supabase.from('voice_stats').update({ duration: data.duration + duration }).match(match)
+        : await supabase.from('voice_stats').insert({ ...match, duration });
+    if (error) console.error('Voice tracking error:', error.message);
 }
 
-// Voice connections map (shared)
-let voiceConnectionsMap = null;
-function getVoiceConnections() {
-    if (!voiceConnectionsMap) {
-        voiceConnectionsMap = new Map();
-    }
-    return voiceConnectionsMap;
-}
-
-module.exports.trackMessage = trackMessage;
-module.exports.trackVoiceStart = trackVoiceStart;
-module.exports.trackVoiceEnd = trackVoiceEnd;
+module.exports = { category: 'Stats', subCommands, trackMessage, trackVoiceStart, trackVoiceEnd };

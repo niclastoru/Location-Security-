@@ -6,12 +6,11 @@ const {
     ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder,
     ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags
 } = require('discord.js');
-const { spawn, execFile } = require('child_process');
-const ytSearch = require('yt-search');
+const { Readable } = require('stream');
 
 process.env.FFMPEG_PATH = require('ffmpeg-static');
-const YTDLP = process.env.YTDLP_PATH || 'yt-dlp';
-const YTDLP_ARGS = ['--no-playlist', '--no-warnings', '--js-runtimes', 'node'];
+const API = 'https://api.audius.co/v1';
+const APP = 'app_name=discord-music-bot';
 const IDLE_TIMEOUT = 2 * 60 * 1000;
 const MAX_QUEUE = 100;
 
@@ -45,27 +44,20 @@ const formatDuration = s => {
 const link = song => `[${song.title.replace(/[[\]]/g, '')}](${song.url})`;
 const songInfo = song => `${link(song)}\n⏱️ ${formatDuration(song.duration)} • 👤 ${song.requestedBy}`;
 
-// ===================== SEARCH =====================
-function isYouTubeUrl(query) {
-    try {
-        return ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']
-            .includes(new URL(query).hostname);
-    } catch {
-        return false;
-    }
-}
-
+// ===================== SEARCH (Audius) =====================
 async function findSong(query) {
-    if (isYouTubeUrl(query)) {
-        const json = await new Promise((resolve, reject) => {
-            execFile(YTDLP, [...YTDLP_ARGS, '-J', '--', query], { maxBuffer: 20 * 1024 * 1024, timeout: 30000 },
-                (error, stdout) => (error ? reject(error) : resolve(stdout)));
-        });
-        const v = JSON.parse(json);
-        return { title: v.title, url: v.webpage_url, duration: v.is_live ? 0 : Math.round(v.duration || 0), thumbnail: v.thumbnail };
-    }
-    const v = (await ytSearch(query)).videos[0];
-    return v ? { title: v.title, url: v.url, duration: v.seconds, thumbnail: v.thumbnail } : null;
+    const res = await fetch(`${API}/tracks/search?query=${encodeURIComponent(query)}&${APP}`,
+        { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`Audius search: ${res.status}`);
+    const track = (await res.json()).data?.find(t => t.is_streamable !== false);
+    if (!track) return null;
+    return {
+        id: track.id,
+        title: `${track.user.name} - ${track.title}`,
+        url: `https://audius.co${track.permalink}`,
+        duration: track.duration,
+        thumbnail: track.artwork?.['480x480'] || null
+    };
 }
 
 // ===================== PLAYER =====================
@@ -74,7 +66,7 @@ async function createQueue(message, voiceChannel) {
     const queue = {
         songs: [], current: null, loop: 'off', volume: 0.5,
         textChannel: message.channel, voiceChannelId: voiceChannel.id,
-        process: null, panel: null, idleTimer: null,
+        abort: null, panel: null, idleTimer: null,
         player: createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } }),
         connection: joinVoiceChannel({
             channelId: voiceChannel.id, guildId,
@@ -117,7 +109,7 @@ function destroy(guildId) {
     if (!queue) return;
     musicQueues.delete(guildId); // zuerst, damit "Idle" nichts Neues startet
     clearTimeout(queue.idleTimer);
-    queue.process?.kill();
+    queue.abort?.abort();
     queue.panel?.stop();
     queue.player.stop(true);
     if (queue.connection.state.status !== VoiceConnectionStatus.Destroyed) queue.connection.destroy();
@@ -126,7 +118,7 @@ function destroy(guildId) {
 function next(guildId) {
     const queue = musicQueues.get(guildId);
     if (!queue) return;
-    queue.process?.kill();
+    queue.abort?.abort();
     queue.panel?.stop();
 
     if (queue.current && !queue.failed && queue.loop === 'song') queue.songs.unshift(queue.current);
@@ -140,31 +132,30 @@ function next(guildId) {
     start(guildId, queue);
 }
 
-function start(guildId, queue) {
+async function start(guildId, queue) {
     clearTimeout(queue.idleTimer);
     queue.failed = false;
     const song = queue.current;
+    const abort = new AbortController();
+    queue.abort = abort;
 
-    const child = spawn(YTDLP, [...YTDLP_ARGS, '-f', 'bestaudio/best', '--quiet', '-o', '-', '--', song.url],
-        { stdio: ['ignore', 'pipe', 'pipe'] });
-    queue.process = child;
-    let errors = '';
-    child.stderr.on('data', data => { errors = (errors + data).slice(-1500); });
-    child.stdout.on('error', () => {});
+    try {
+        const res = await fetch(`${API}/tracks/${encodeURIComponent(song.id)}/stream?${APP}`, { signal: abort.signal });
+        if (!res.ok) throw new Error(`Audius stream: ${res.status}`);
+        const stream = Readable.fromWeb(res.body);
+        stream.on('error', error => { if (!abort.signal.aborted) console.error('Stream:', error.message); });
 
-    const fail = reason => {
-        if (child.killed || queue.current !== song) return;
+        const resource = createAudioResource(stream, { inputType: StreamType.Arbitrary, inlineVolume: true });
+        resource.volume.setVolume(queue.volume);
+        queue.player.play(resource);
+        await sendPanel(guildId, queue);
+    } catch (error) {
+        if (abort.signal.aborted || queue.current !== song) return; // übersprungen oder gestoppt
+        console.error('Playback:', error.message);
         queue.failed = true;
-        console.error('yt-dlp:', reason);
         queue.textChannel.send(v2(card('error', '❌ Playback Error', `Could not play ${link(song)}`))).catch(() => {});
-    };
-    child.on('error', error => { fail(error.message); queue.player.stop(true); });
-    child.on('close', code => { if (code) fail(errors); });
-
-    const resource = createAudioResource(child.stdout, { inputType: StreamType.Arbitrary, inlineVolume: true });
-    resource.volume.setVolume(queue.volume);
-    queue.player.play(resource);
-    sendPanel(guildId, queue).catch(console.error);
+        next(guildId);
+    }
 }
 
 // ===================== PANEL MIT BUTTONS =====================
@@ -214,7 +205,9 @@ function togglePause(queue) {
 function skip(queue) {
     // beim Song-Loop den aktuellen Song nicht wiederholen
     if (queue.loop === 'song') queue.current = null;
-    queue.player.stop(true);
+    // lädt der Song noch, kommt kein "Idle"-Event
+    if (queue.player.state.status === AudioPlayerStatus.Idle) next(queue.textChannel.guild.id);
+    else queue.player.stop(true);
 }
 
 // ===================== COMMANDS =====================
@@ -236,11 +229,11 @@ function music(description, aliases, execute, needsQueue = true) {
 }
 
 const subCommands = {
-    play: music('Play a song from YouTube', ['p', 'add'], async (message, args) => {
+    play: music('Play a song from Audius', ['p', 'add'], async (message, args) => {
         const voiceChannel = message.member.voice.channel;
         const query = args.join(' ');
         if (!voiceChannel) return reply(message, 'error', '❌ No VC', 'You must be in a voice channel!');
-        if (!query) return reply(message, 'error', '❌ No Song', '`!play <YouTube URL or search>`');
+        if (!query) return reply(message, 'error', '❌ No Song', '`!play <song or artist>`');
         if (!voiceChannel.joinable || !voiceChannel.speakable) {
             return reply(message, 'error', '❌ Missing Permissions', 'I need **Connect** and **Speak**.');
         }

@@ -1,608 +1,345 @@
-const { 
-    AudioPlayerStatus, 
-    createAudioPlayer, 
-    createAudioResource, 
-    joinVoiceChannel, 
-    NoSubscriberBehavior
+const {
+    AudioPlayerStatus, VoiceConnectionStatus, StreamType, NoSubscriberBehavior,
+    createAudioPlayer, createAudioResource, joinVoiceChannel, entersState
 } = require('@discordjs/voice');
-const play = require('play-dl');
+const {
+    ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder,
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags
+} = require('discord.js');
+const { spawn, execFile } = require('child_process');
 const ytSearch = require('yt-search');
-const { EmbedBuilder } = require('discord.js');
-const ffmpegStatic = require('ffmpeg-static');
 
-// ⭐ FFmpeg Pfad setzen
-process.env.FFMPEG_PATH = ffmpegStatic;
+process.env.FFMPEG_PATH = require('ffmpeg-static');
+const YTDLP = process.env.YTDLP_PATH || 'yt-dlp';
+const YTDLP_ARGS = ['--no-playlist', '--no-warnings', '--js-runtimes', 'node'];
+const IDLE_TIMEOUT = 2 * 60 * 1000;
+const MAX_QUEUE = 100;
 
-console.log(`✅ FFmpeg path: ${ffmpegStatic}`);
-
-// Music Queue System
 const musicQueues = new Map();
 
-function getQueue(guildId) {
-    if (!musicQueues.has(guildId)) {
-        musicQueues.set(guildId, {
-            songs: [],
-            player: null,
-            connection: null,
-            channel: null,
-            loop: false,
-            volume: 0.5,
-            nowPlaying: null
-        });
-    }
-    return musicQueues.get(guildId);
-}
+// ===================== UI =====================
+const COLORS = { success: 0x57F287, error: 0xED4245, info: 0x5865F2, music: 0xFF0000 };
 
-// ⭐ HELPER: Build embed
-async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fields = [], replacements = {}) {
-    const lang = client?.languages?.get(guildId) || 'en';
-    
-    const colors = {
-        success: 0x57F287,
-        error: 0xED4245,
-        info: 0x5865F2,
-        warn: 0xFEE75C,
-        youtube: 0xFF0000
-    };
-    
-    const titles = { en: {
-        no_vc: 'No VC',
-        no_song: 'No Song',
-        search: 'Search',
-        now_playing: 'Now Playing',
-        added_to_queue: 'Added to Queue',
-        skipped: 'Skipped',
-        stopped: 'Stopped',
-        paused: 'Paused',
-        resumed: 'Resumed',
-        volume: 'Volume',
-        queue: 'Music Queue',
-        loop: 'Loop',
-        shuffled: 'Shuffled',
-        removed: 'Removed',
-        cleared: 'Cleared',
-        music_help: 'Music Commands',
-        error: 'Error',
-        success: 'Success',
-        info: 'Info'
-    }};
-    
-    const descriptions = { en: {
-        no_vc: 'You must be in a voice channel!',
-        no_song_query: '!play <YouTube URL or Search>',
-        searching: '🔍 Searching for song...',
-        song_not_found: 'No song found! Try a different title.',
-        play_error: 'Could not play song! Try a different video.',
-        no_song_playing: 'No song is currently playing!',
-        skipped: 'Song skipped! ⏭️',
-        stopped: 'Music stopped! 👋',
-        paused: 'Music paused! ⏸️',
-        resumed: 'Music resumed! ▶️',
-        volume_invalid: 'Volume must be between 0 and 200!',
-        volume_set: (vol) => `Volume set to **${vol}%**! 🔊`,
-        queue_empty: 'No songs in the queue!',
-        loop_on: 'Loop is now **ON**! 🔁',
-        loop_off: 'Loop is now **OFF**! 🔁',
-        not_enough_songs: 'Not enough songs to shuffle!',
-        shuffled: 'Queue shuffled! 🔀',
-        remove_invalid: (max) => `Enter a number between 1 and ${max}!`,
-        removed: (title) => `**${title}** removed from queue!`,
-        cleared: 'Queue cleared! 🗑️',
-        duration: '⏱️ Duration',
-        position: '📊 Position'
-    }};
-    
-    const title = titles[lang]?.[titleKey] || titleKey;
-    let description = descriptions[lang]?.[descKey] || descKey;
-    
-    if (typeof description === 'function') {
-        if (Array.isArray(fields)) description = description(...fields);
-        else description = description(fields);
+function card(type, title, body, { thumbnail, buttons } = {}) {
+    const box = new ContainerBuilder().setAccentColor(COLORS[type]);
+    const head = new TextDisplayBuilder().setContent(`## ${title}\n${String(body).slice(0, 3800)}`);
+    if (thumbnail) {
+        box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(head)
+            .setThumbnailAccessory(new ThumbnailBuilder().setURL(thumbnail)));
     } else {
-        for (const [key, value] of Object.entries(replacements)) {
-            description = description.replace(new RegExp(`{${key}}`, 'g'), value);
-        }
+        box.addTextDisplayComponents(head);
     }
-    
-    const embed = new EmbedBuilder()
-        .setColor(type === 'youtube' ? 0xFF0000 : (colors[type] || 0x5865F2))
-        .setAuthor({ name: client?.user?.username || 'Bot', iconURL: client?.user?.displayAvatarURL() });
-    
-    const emoji = type === 'success' ? '✅' : type === 'error' ? '❌' : type === 'warn' ? '⚠️' : '🎵';
-    embed.setTitle(`${emoji} ${title}`);
-    embed.setDescription(description);
-    
-    if (userId) {
-        const user = await client?.users?.fetch(userId).catch(() => null);
-        if (user) embed.setFooter({ text: user.tag, iconURL: user.displayAvatarURL() });
-    }
-    embed.setTimestamp();
-    
-    if (Array.isArray(fields) && fields.length > 0 && fields[0] && typeof fields[0] === 'object') {
-        embed.addFields(fields);
-    }
-    
-    return embed;
+    if (buttons) box.addActionRowComponents(buttons);
+    return box;
 }
+const v2 = box => ({ components: [box], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+const reply = (message, type, title, body, extra) => message.reply(v2(card(type, title, body, extra)));
 
-// ⭐ Search YouTube using yt-search
-async function searchYouTube(query) {
+const formatDuration = s => {
+    if (!s) return 'Live';
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = String(s % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+};
+const link = song => `[${song.title.replace(/[[\]]/g, '')}](${song.url})`;
+const songInfo = song => `${link(song)}\n⏱️ ${formatDuration(song.duration)} • 👤 ${song.requestedBy}`;
+
+// ===================== SEARCH =====================
+function isYouTubeUrl(query) {
     try {
-        if (query.includes('youtube.com/watch') || query.includes('youtu.be/')) {
-            console.log(`🎵 Direct URL: ${query}`);
-            const info = await play.video_info(query);
-            return {
-                title: info.video_details.title,
-                url: info.video_details.url,
-                duration: info.video_details.durationInSec,
-                thumbnail: info.video_details.thumbnails[0]?.url || null
-            };
-        }
-        
-        console.log(`🔍 Searching: ${query}`);
-        const searchResults = await ytSearch(query);
-        
-        if (!searchResults || !searchResults.videos || searchResults.videos.length === 0) {
-            console.log('❌ No results found');
-            return null;
-        }
-        
-        const video = searchResults.videos[0];
-        console.log(`✅ Found: ${video.title}`);
-        
-        return {
-            title: video.title,
-            url: video.url,
-            duration: video.duration.seconds || 0,
-            thumbnail: video.thumbnail || null
-        };
-    } catch (error) {
-        console.error('YouTube search error:', error);
-        return null;
+        return ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']
+            .includes(new URL(query).hostname);
+    } catch {
+        return false;
     }
 }
 
-// ⭐ Play song
-async function playSong(guild, channel, song, client) {
-    const queue = getQueue(guild.id);
-    
+async function findSong(query) {
+    if (isYouTubeUrl(query)) {
+        const json = await new Promise((resolve, reject) => {
+            execFile(YTDLP, [...YTDLP_ARGS, '-J', '--', query], { maxBuffer: 20 * 1024 * 1024, timeout: 30000 },
+                (error, stdout) => (error ? reject(error) : resolve(stdout)));
+        });
+        const v = JSON.parse(json);
+        return { title: v.title, url: v.webpage_url, duration: v.is_live ? 0 : Math.round(v.duration || 0), thumbnail: v.thumbnail };
+    }
+    const v = (await ytSearch(query)).videos[0];
+    return v ? { title: v.title, url: v.url, duration: v.seconds, thumbnail: v.thumbnail } : null;
+}
+
+// ===================== PLAYER =====================
+async function createQueue(message, voiceChannel) {
+    const guildId = message.guild.id;
+    const queue = {
+        songs: [], current: null, loop: 'off', volume: 0.5,
+        textChannel: message.channel, voiceChannelId: voiceChannel.id,
+        process: null, panel: null, idleTimer: null,
+        player: createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } }),
+        connection: joinVoiceChannel({
+            channelId: voiceChannel.id, guildId,
+            adapterCreator: message.guild.voiceAdapterCreator, selfDeaf: true
+        })
+    };
+    musicQueues.set(guildId, queue);
+
+    queue.connection.subscribe(queue.player); // ohne das gibt es keinen Ton
+    queue.player.on(AudioPlayerStatus.Idle, oldState => {
+        // nie Ton geliefert: nicht endlos wiederholen
+        if (oldState.resource?.playbackDuration === 0) queue.failed = true;
+        next(guildId);
+    });
+    queue.player.on('error', error => console.error('Player error:', error.message));
+
+    queue.connection.on(VoiceConnectionStatus.Disconnected, async () => {
+        try {
+            // kurz warten: evtl. wurde der Bot nur verschoben
+            await Promise.race([
+                entersState(queue.connection, VoiceConnectionStatus.Signalling, 5000),
+                entersState(queue.connection, VoiceConnectionStatus.Connecting, 5000)
+            ]);
+        } catch {
+            destroy(guildId);
+        }
+    });
+
     try {
-        console.log(`🎵 Playing: ${song.title}`);
-        
-        // 1. Stream von play-dl holen
-        const stream = await play.stream(song.url, {
-            quality: 2
-        });
-        
-        console.log(`📡 Stream Type: ${stream.type}`); // Debug
-        
-        // 2. AudioResource mit dem korrekten Stream-Typ erstellen
-        const resource = createAudioResource(stream.stream, { 
-            inputType: stream.type,
-            inlineVolume: true 
-        });
-        
-        resource.volume.setVolume(queue.volume);
-        
-        // 3. Player konfigurieren
-        queue.player = createAudioPlayer({
-            behaviors: {
-                noSubscriber: NoSubscriberBehavior.Play
-            }
-        });
-        
-        queue.player.play(resource);
-        queue.nowPlaying = song;
-        
-        // 4. Embed senden
-        const embed = new EmbedBuilder()
-            .setColor(0xFF0000)
-            .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-            .setTitle('🎵 Now Playing')
-            .setDescription(`[${song.title}](${song.url})`)
-            .addFields([
-                { name: '👤 Requested by', value: song.requestedBy, inline: true },
-                { name: '⏱️ Duration', value: formatDuration(song.duration), inline: true }
-            ])
-            .setTimestamp();
-        
-        if (song.thumbnail) embed.setThumbnail(song.thumbnail);
-        channel.send({ embeds: [embed] });
-        
-        // 5. Event-Listener
-        queue.player.once(AudioPlayerStatus.Idle, () => {
-            if (queue.loop && queue.nowPlaying) {
-                queue.songs.push({ ...queue.nowPlaying });
-            }
-            queue.songs.shift();
-            if (queue.songs.length > 0) {
-                playSong(guild, channel, queue.songs[0], client);
-            } else {
-                queue.nowPlaying = null;
-            }
-        });
-        
-        queue.player.on('error', (error) => {
-            console.error('Player error:', error);
-            queue.songs.shift();
-            if (queue.songs.length > 0) {
-                playSong(guild, channel, queue.songs[0], client);
-            }
-        });
-        
+        await entersState(queue.connection, VoiceConnectionStatus.Ready, 20000);
     } catch (error) {
-        console.error('Play error:', error);
-        const errorEmbed = await buildEmbed(client, guild.id, song.requestedById, 'error', 'error', 'play_error');
-        channel.send({ embeds: [errorEmbed] }).catch(() => {});
-        queue.songs.shift();
-        if (queue.songs.length > 0) {
-            playSong(guild, channel, queue.songs[0], client);
-        }
+        destroy(guildId);
+        throw error;
     }
+    return queue;
 }
 
-function formatDuration(seconds) {
-    if (!seconds) return 'Live';
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
-    if (hours > 0) return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    return `${minutes}:${secs.toString().padStart(2, '0')}`;
+function destroy(guildId) {
+    const queue = musicQueues.get(guildId);
+    if (!queue) return;
+    musicQueues.delete(guildId); // zuerst, damit "Idle" nichts Neues startet
+    clearTimeout(queue.idleTimer);
+    queue.process?.kill();
+    queue.panel?.stop();
+    queue.player.stop(true);
+    if (queue.connection.state.status !== VoiceConnectionStatus.Destroyed) queue.connection.destroy();
 }
 
-module.exports = {
-    category: 'Music',
-    subCommands: {
-        
-        // ========== PLAY ==========
-        play: {
-            aliases: ['p', 'add'],
-            description: 'Plays music from YouTube',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const voiceChannel = message.member.voice.channel;
-                
-                if (!voiceChannel) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'no_vc', 'no_vc')] 
-                    });
-                }
-                
-                const query = args.join(' ');
-                if (!query) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'no_song', 'no_song_query')] 
-                    });
-                }
-                
-                const queue = getQueue(message.guild.id);
-                const loadingMsg = await message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'info', 'search', 'searching')] 
-                });
-                
-                try {
-                    const songInfo = await searchYouTube(query);
-                    
-                    if (!songInfo) {
-                        return loadingMsg.edit({ 
-                            embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'error', 'song_not_found')] 
-                        });
-                    }
-                    
-                    const song = {
-                        ...songInfo,
-                        requestedBy: message.author.username,
-                        requestedById: message.author.id
-                    };
-                    
-                    queue.songs.push(song);
-                    
-                    const embed = new EmbedBuilder()
-                        .setColor(0xFF0000)
-                        .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-                        .setTitle(queue.songs.length === 1 ? '▶️ Now Playing' : '📋 Added to Queue')
-                        .setDescription(`[${song.title}](${song.url})`)
-                        .addFields([
-                            { name: '👤 Requested by', value: message.author.username, inline: true },
-                            { name: '⏱️ Duration', value: formatDuration(song.duration), inline: true },
-                            { name: '📊 Position', value: `#${queue.songs.length}`, inline: true }
-                        ])
-                        .setFooter({ text: message.author.tag, iconURL: message.author.displayAvatarURL() })
-                        .setTimestamp();
-                    
-                    if (song.thumbnail) embed.setThumbnail(song.thumbnail);
-                    
-                    await loadingMsg.edit({ embeds: [embed] });
-                    
-                    if (queue.songs.length === 1) {
-                        if (!queue.connection) {
-                            queue.connection = joinVoiceChannel({
-                                channelId: voiceChannel.id,
-                                guildId: message.guild.id,
-                                adapterCreator: message.guild.voiceAdapterCreator,
-                                selfMute: false,
-                                selfDeaf: false
-                            });
-                            console.log(`✅ Bot joined ${voiceChannel.name}`);
-                        }
-                        playSong(message.guild, message.channel, song, client);
-                    }
-                    
-                } catch (error) {
-                    console.error('Play error:', error);
-                    loadingMsg.edit({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'error', 'play_error')] 
-                    });
-                }
-            }
-        },
-        
-        // ========== SKIP ==========
-        skip: {
-            aliases: ['s', 'next'],
-            description: 'Skips the current song',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                if (!queue.nowPlaying) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'no_song', 'no_song_playing')] 
-                    });
-                }
-                if (queue.player) queue.player.stop();
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'skipped', 'skipped')] 
-                });
-            }
-        },
-        
-        // ========== STOP ==========
-        stop: {
-            aliases: ['leave', 'dc'],
-            description: 'Stops music and leaves VC',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                queue.songs = [];
-                queue.loop = false;
-                if (queue.player) queue.player.stop();
-                if (queue.connection) {
-                    queue.connection.destroy();
-                    queue.connection = null;
-                }
-                queue.nowPlaying = null;
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'stopped', 'stopped')] 
-                });
-            }
-        },
-        
-        // ========== PAUSE ==========
-        pause: {
-            aliases: ['hold'],
-            description: 'Pauses the music',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                if (!queue.nowPlaying) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'no_song', 'no_song_playing')] 
-                    });
-                }
-                queue.player.pause();
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'paused', 'paused')] 
-                });
-            }
-        },
-        
-        // ========== RESUME ==========
-        resume: {
-            aliases: ['unpause'],
-            description: 'Resumes the music',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                if (!queue.nowPlaying) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'no_song', 'no_song_playing')] 
-                    });
-                }
-                queue.player.unpause();
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'resumed', 'resumed')] 
-                });
-            }
-        },
-        
-        // ========== VOLUME ==========
-        volume: {
-            aliases: ['vol', 'v'],
-            description: 'Changes the volume',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                const volume = parseInt(args[0]);
-                if (isNaN(volume) || volume < 0 || volume > 200) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'volume', 'volume_invalid')] 
-                    });
-                }
-                queue.volume = volume / 100;
-                if (queue.player && queue.player.state.resource) {
-                    queue.player.state.resource.volume.setVolume(queue.volume);
-                }
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'volume', 'volume_set', [volume])] 
-                });
-            }
-        },
-        
-        // ========== QUEUE ==========
-        queue: {
-            aliases: ['q', 'list'],
-            description: 'Shows the current queue',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                if (queue.songs.length === 0) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'info', 'queue', 'queue_empty')] 
-                    });
-                }
-                
-                const nowPlaying = queue.nowPlaying;
-                const upcoming = queue.songs.slice(0, 10);
-                
-                let description = '';
-                if (nowPlaying) description += `**Now playing:**\n[${nowPlaying.title}](${nowPlaying.url})\n\n`;
-                if (upcoming.length > 0) {
-                    description += `**Up next:**\n`;
-                    upcoming.forEach((song, i) => {
-                        description += `\`${i+1}.\` [${song.title}](${song.url}) | ${song.requestedBy}\n`;
-                    });
-                }
-                if (queue.songs.length > 10) description += `\n... and ${queue.songs.length - 10} more songs`;
-                
-                const embed = new EmbedBuilder()
-                    .setColor(0x1DB954)
-                    .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-                    .setTitle('📋 Music Queue')
-                    .setDescription(description)
-                    .addFields([
-                        { name: '🔁 Loop', value: queue.loop ? '✅ On' : '❌ Off', inline: true },
-                        { name: '🔊 Volume', value: `${Math.round(queue.volume * 100)}%`, inline: true }
-                    ])
-                    .setFooter({ text: message.author.tag, iconURL: message.author.displayAvatarURL() })
-                    .setTimestamp();
-                
-                return message.reply({ embeds: [embed] });
-            }
-        },
-        
-        // ========== NOWPLAYING ==========
-        nowplaying: {
-            aliases: ['np', 'current'],
-            description: 'Shows the current song',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                if (!queue.nowPlaying) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'no_song', 'no_song_playing')] 
-                    });
-                }
-                const song = queue.nowPlaying;
-                const embed = new EmbedBuilder()
-                    .setColor(0xFF0000)
-                    .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-                    .setTitle('🎵 Now Playing')
-                    .setDescription(`[${song.title}](${song.url})`)
-                    .addFields([
-                        { name: '👤 Requested by', value: song.requestedBy, inline: true },
-                        { name: '⏱️ Duration', value: formatDuration(song.duration), inline: true }
-                    ])
-                    .setFooter({ text: message.author.tag, iconURL: message.author.displayAvatarURL() })
-                    .setTimestamp();
-                if (song.thumbnail) embed.setThumbnail(song.thumbnail);
-                return message.reply({ embeds: [embed] });
-            }
-        },
-        
-        // ========== LOOP ==========
-        loop: {
-            aliases: ['repeat', 'l'],
-            description: 'Toggles loop',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                queue.loop = !queue.loop;
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'loop', queue.loop ? 'loop_on' : 'loop_off')] 
-                });
-            }
-        },
-        
-        // ========== SHUFFLE ==========
-        shuffle: {
-            aliases: ['mix'],
-            description: 'Shuffles the queue',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                if (queue.songs.length < 2) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'shuffled', 'not_enough_songs')] 
-                    });
-                }
-                const current = queue.songs.shift();
-                for (let i = queue.songs.length - 1; i > 0; i--) {
-                    const j = Math.floor(Math.random() * (i + 1));
-                    [queue.songs[i], queue.songs[j]] = [queue.songs[j], queue.songs[i]];
-                }
-                queue.songs.unshift(current);
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'shuffled', 'shuffled')] 
-                });
-            }
-        },
-        
-        // ========== REMOVE ==========
-        remove: {
-            aliases: ['delete', 'rm'],
-            description: 'Removes a song from queue',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                const index = parseInt(args[0]) - 1;
-                if (isNaN(index) || index < 0 || index >= queue.songs.length) {
-                    return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'removed', 'remove_invalid', [queue.songs.length])] 
-                    });
-                }
-                const removed = queue.songs.splice(index, 1)[0];
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'removed', 'removed', [removed.title])] 
-                });
-            }
-        },
-        
-        // ========== CLEAR ==========
-        clear: {
-            aliases: ['empty', 'cq'],
-            description: 'Clears the queue',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const queue = getQueue(message.guild.id);
-                const current = queue.songs[0];
-                queue.songs = current ? [current] : [];
-                return message.reply({ 
-                    embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'cleared', 'cleared')] 
-                });
-            }
-        },
-        
-        // ========== MUSICHELP ==========
-        musichelp: {
-            aliases: ['music', 'mhelp'],
-            description: 'Shows all music commands',
-            category: 'Music',
-            async execute(message, args, { client }) {
-                const embed = new EmbedBuilder()
-                    .setColor(0x1DB954)
-                    .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-                    .setTitle('🎵 Music Commands')
-                    .addFields([
-                        { name: '▶️ YouTube', value: '`!play <URL or Search>`', inline: false },
-                        { name: '🎮 Playback', value: '`!pause` `!resume` `!stop` `!skip` `!volume`', inline: true },
-                        { name: '📋 Queue', value: '`!queue` `!nowplaying` `!shuffle` `!remove` `!clear` `!loop`', inline: true }
-                    ])
-                    .setFooter({ text: message.author.tag, iconURL: message.author.displayAvatarURL() })
-                    .setTimestamp();
-                return message.reply({ embeds: [embed] });
-            }
-        }
+function next(guildId) {
+    const queue = musicQueues.get(guildId);
+    if (!queue) return;
+    queue.process?.kill();
+    queue.panel?.stop();
+
+    if (queue.current && !queue.failed && queue.loop === 'song') queue.songs.unshift(queue.current);
+    else if (queue.current && !queue.failed && queue.loop === 'queue') queue.songs.push(queue.current);
+
+    queue.current = queue.songs.shift() || null;
+    if (!queue.current) {
+        queue.idleTimer = setTimeout(() => destroy(guildId), IDLE_TIMEOUT);
+        return;
     }
+    start(guildId, queue);
+}
+
+function start(guildId, queue) {
+    clearTimeout(queue.idleTimer);
+    queue.failed = false;
+    const song = queue.current;
+
+    const child = spawn(YTDLP, [...YTDLP_ARGS, '-f', 'bestaudio/best', '--quiet', '-o', '-', '--', song.url],
+        { stdio: ['ignore', 'pipe', 'pipe'] });
+    queue.process = child;
+    let errors = '';
+    child.stderr.on('data', data => { errors = (errors + data).slice(-1500); });
+    child.stdout.on('error', () => {});
+
+    const fail = reason => {
+        if (child.killed || queue.current !== song) return;
+        queue.failed = true;
+        console.error('yt-dlp:', reason);
+        queue.textChannel.send(v2(card('error', '❌ Playback Error', `Could not play ${link(song)}`))).catch(() => {});
+    };
+    child.on('error', error => { fail(error.message); queue.player.stop(true); });
+    child.on('close', code => { if (code) fail(errors); });
+
+    const resource = createAudioResource(child.stdout, { inputType: StreamType.Arbitrary, inlineVolume: true });
+    resource.volume.setVolume(queue.volume);
+    queue.player.play(resource);
+    sendPanel(guildId, queue).catch(console.error);
+}
+
+// ===================== PANEL MIT BUTTONS =====================
+const button = (id, label) => new ButtonBuilder().setCustomId(`music_${id}`).setLabel(label).setStyle(ButtonStyle.Secondary);
+const controls = () => new ActionRowBuilder().addComponents(
+    button('pause', '⏯️'), button('skip', '⏭️'), button('loop', '🔁'), button('stop', '⏹️'));
+const panelCard = queue => card('music', '🎵 Now Playing',
+    `${songInfo(queue.current)}\n-# Loop: ${queue.loop} • Volume: ${Math.round(queue.volume * 100)}%`,
+    { thumbnail: queue.current.thumbnail, buttons: controls() });
+
+async function sendPanel(guildId, queue) {
+    const song = queue.current;
+    const msg = await queue.textChannel.send(v2(panelCard(queue)));
+    const collector = msg.createMessageComponentCollector();
+    collector.on('end', () => {
+        msg.edit(v2(card('info', '🎵 Played', songInfo(song), { thumbnail: song.thumbnail }))).catch(() => {});
+    });
+    // Song kann während des Sendens schon gewechselt haben
+    if (musicQueues.get(guildId) !== queue || queue.current !== song) return collector.stop();
+    queue.panel = collector;
+
+    collector.on('collect', async interaction => {
+        try {
+            if (interaction.member.voice.channelId !== interaction.guild.members.me.voice.channelId) {
+                return await interaction.reply({ content: '❌ Join my voice channel first.', flags: MessageFlags.Ephemeral });
+            }
+            const action = interaction.customId.slice(6);
+            if (action === 'stop' || action === 'skip') {
+                await interaction.deferUpdate();
+                if (action === 'stop') return destroy(guildId);
+                return skip(queue);
+            }
+            if (action === 'pause') togglePause(queue);
+            if (action === 'loop') queue.loop = { off: 'song', song: 'queue', queue: 'off' }[queue.loop];
+            await interaction.update(v2(panelCard(queue)));
+        } catch (error) {
+            console.error('Music button:', error);
+        }
+    });
+}
+
+function togglePause(queue) {
+    if (queue.player.state.status === AudioPlayerStatus.Paused) queue.player.unpause();
+    else queue.player.pause();
+}
+
+function skip(queue) {
+    // beim Song-Loop den aktuellen Song nicht wiederholen
+    if (queue.loop === 'song') queue.current = null;
+    queue.player.stop(true);
+}
+
+// ===================== COMMANDS =====================
+// needsQueue: Befehl braucht laufende Musik und denselben Voice-Channel
+function music(description, aliases, execute, needsQueue = true) {
+    return {
+        aliases, description, category: 'Music',
+        async execute(message, args, context) {
+            const queue = musicQueues.get(message.guild.id);
+            if (needsQueue) {
+                if (!queue?.current) return reply(message, 'error', '❌ No Song', 'Nothing is playing.');
+                if (message.member.voice.channelId !== message.guild.members.me.voice.channelId) {
+                    return reply(message, 'error', '❌ Wrong Channel', 'Join my voice channel first.');
+                }
+            }
+            return execute(message, args, queue, context);
+        }
+    };
+}
+
+const subCommands = {
+    play: music('Play a song from YouTube', ['p', 'add'], async (message, args) => {
+        const voiceChannel = message.member.voice.channel;
+        const query = args.join(' ');
+        if (!voiceChannel) return reply(message, 'error', '❌ No VC', 'You must be in a voice channel!');
+        if (!query) return reply(message, 'error', '❌ No Song', '`!play <YouTube URL or search>`');
+        if (!voiceChannel.joinable || !voiceChannel.speakable) {
+            return reply(message, 'error', '❌ Missing Permissions', 'I need **Connect** and **Speak**.');
+        }
+        const active = musicQueues.get(message.guild.id);
+        if (active && active.voiceChannelId !== voiceChannel.id && message.guild.members.me.voice.channelId !== voiceChannel.id) {
+            return reply(message, 'error', '❌ Busy', 'I am already playing in another channel.');
+        }
+
+        const loading = await reply(message, 'info', '🔍 Searching', 'One moment…');
+        const edit = (type, title, body, extra) => loading.edit(v2(card(type, title, body, extra)));
+        try {
+            const found = await findSong(query);
+            if (!found) return edit('error', '❌ Not Found', 'No song found.');
+
+            const queue = musicQueues.get(message.guild.id) || await createQueue(message, voiceChannel);
+            if (queue.songs.length >= MAX_QUEUE) return edit('error', '❌ Queue Full', `Max. ${MAX_QUEUE} songs.`);
+            const song = { ...found, requestedBy: message.author.username };
+            queue.songs.push(song);
+            queue.textChannel = message.channel;
+            await edit('success', '📋 Added', songInfo(song), { thumbnail: song.thumbnail });
+            if (!queue.current) next(message.guild.id);
+        } catch (error) {
+            console.error('Play error:', error);
+            await edit('error', '❌ Error', 'Could not play this song. Check the console.');
+        }
+    }, false),
+
+    skip: music('Skip the current song', ['s', 'next'], (message, args, queue) => {
+        skip(queue);
+        return reply(message, 'success', '⏭️ Skipped', 'Song skipped.');
+    }),
+
+    stop: music('Stop music and leave', ['leave', 'dc'], (message) => {
+        destroy(message.guild.id);
+        return reply(message, 'success', '👋 Stopped', 'Music stopped.');
+    }, false),
+
+    pause: music('Pause the music', ['hold'], (message, args, queue) => {
+        queue.player.pause();
+        return reply(message, 'success', '⏸️ Paused', 'Use `!resume` to continue.');
+    }),
+
+    resume: music('Resume the music', ['unpause'], (message, args, queue) => {
+        queue.player.unpause();
+        return reply(message, 'success', '▶️ Resumed', 'Music continues.');
+    }),
+
+    volume: music('Change volume (0-200)', ['vol', 'v'], (message, args, queue) => {
+        const volume = Number(args[0]);
+        if (!args[0] || !Number.isFinite(volume) || volume < 0 || volume > 200) {
+            return reply(message, 'error', '❌ Volume', '`!volume <0-200>`');
+        }
+        queue.volume = volume / 100;
+        queue.player.state.resource?.volume.setVolume(queue.volume);
+        return reply(message, 'success', '🔊 Volume', `${volume}%`);
+    }),
+
+    queue: music('Show the queue', ['q', 'list'], (message, args, queue) => {
+        const upcoming = queue.songs.slice(0, 10).map((s, i) => `\`${i + 1}.\` ${link(s)} • ${s.requestedBy}`);
+        const more = queue.songs.length > 10 ? `\n… and ${queue.songs.length - 10} more` : '';
+        return reply(message, 'info', '📋 Queue',
+            `**Now:** ${link(queue.current)}\n\n${upcoming.join('\n') || 'No more songs.'}${more}\n-# Loop: ${queue.loop}`);
+    }),
+
+    nowplaying: music('Show the current song', ['np', 'current'], (message, args, queue) =>
+        reply(message, 'music', '🎵 Now Playing', songInfo(queue.current), { thumbnail: queue.current.thumbnail })),
+
+    loop: music('Loop: off, song or queue', ['repeat', 'l'], (message, args, queue) => {
+        const mode = args[0]?.toLowerCase();
+        queue.loop = ['off', 'song', 'queue'].includes(mode) ? mode : (queue.loop === 'off' ? 'song' : 'off');
+        return reply(message, 'success', '🔁 Loop', `Mode: **${queue.loop}**`);
+    }),
+
+    shuffle: music('Shuffle the queue', ['mix'], (message, args, queue) => {
+        for (let i = queue.songs.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [queue.songs[i], queue.songs[j]] = [queue.songs[j], queue.songs[i]];
+        }
+        return reply(message, 'success', '🔀 Shuffled', `${queue.songs.length} songs mixed.`);
+    }),
+
+    remove: music('Remove a song', ['delete', 'rm'], (message, args, queue) => {
+        const index = Number(args[0]) - 1;
+        if (!Number.isInteger(index) || !queue.songs[index]) {
+            return reply(message, 'error', '❌ Remove', '`!remove <number from !queue>`');
+        }
+        const [removed] = queue.songs.splice(index, 1);
+        return reply(message, 'success', '🗑️ Removed', link(removed));
+    }),
+
+    // "clear" gehört schon zu !purge
+    clearqueue: music('Clear the queue', ['cq', 'empty'], (message, args, queue) => {
+        queue.songs = [];
+        return reply(message, 'success', '🗑️ Cleared', 'Queue cleared.');
+    }),
+
+    musichelp: music('Show music commands', ['music', 'mhelp'], message =>
+        reply(message, 'info', '🎵 Music Commands',
+            '`!play` `!pause` `!resume` `!skip` `!stop` `!volume`\n`!queue` `!nowplaying` `!shuffle` `!remove` `!clearqueue` `!loop`'), false)
 };
 
-module.exports.musicQueues = musicQueues;
+module.exports = { category: 'Music', subCommands, musicQueues };

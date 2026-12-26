@@ -1,19 +1,9 @@
-FROM node:20-slim
-
-# Installiere FFmpeg
-RUN apt-get update && apt-get install -y ffmpeg
-
-# Arbeitsverzeichnis
-WORKDIR /opt/render/project/src
-
-# Kopiere package.json
+FROM node:22-slim
+RUN apt-get update && apt-get install -y ca-certificates curl \
+ && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o /usr/local/bin/yt-dlp \
+ && chmod +x /usr/local/bin/yt-dlp
+WORKDIR /app
 COPY package*.json ./
-
-# Installiere Abhängigkeiten
-RUN npm install
-
-# Kopiere den Rest
+RUN npm install --omit=dev
 COPY . .
-
-# Starte den Bot
 CMD ["node", "index.js"]

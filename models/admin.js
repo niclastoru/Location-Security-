@@ -261,14 +261,16 @@ const subCommands = {
         const locked = ['enablecommand', 'enable', 'cmdon', 'disablecommand', 'disable', 'cmdoff'];
         if (!cmd || locked.includes(cmd)) return reply(message, 'error', 'Invalid Command', '`!disablecommand <Command>`');
         if (!message.client.commands.has(cmd)) return reply(message, 'error', 'Not Found', `\`${cmd}\` does not exist!`);
-        (message.client.disabledCommands ??= new Set()).add(cmd);
+        const disabled = message.client.disabledCommands;
+        if (!disabled.has(message.guild.id)) disabled.set(message.guild.id, new Set());
+        disabled.get(message.guild.id).add(message.client.commands.get(cmd));
         return reply(message, 'success', 'Deactivated', `\`${cmd}\` has been deactivated.`);
     }, ['disable', 'cmdoff']),
 
     enablecommand: admin('Enable a command', (message, args) => {
         const cmd = args[0]?.toLowerCase();
         if (!cmd) return reply(message, 'error', 'No Command', '`!enablecommand <Command>`');
-        message.client.disabledCommands?.delete(cmd);
+        message.client.disabledCommands.get(message.guild.id)?.delete(message.client.commands.get(cmd));
         return reply(message, 'success', 'Activated', `\`${cmd}\` has been activated.`);
     }, ['enable', 'cmdon']),
 
@@ -371,7 +373,13 @@ const subCommands = {
                 return reply(message, 'error', 'Invalid Value',
                     isChannel ? 'Mention a channel!' : 'Enter a value (prefix max. 5 characters).');
             }
-            await db(supabase.from('bot_settings').upsert({ guild_id: guildId, [key]: value }));
+            if (key === 'prefix') {
+                if (/\s/.test(value)) return reply(message, 'error', 'Invalid Value', 'No spaces in the prefix.');
+                await db(supabase.from('custom_prefixes').upsert({ guild_id: guildId, prefix: value }));
+                message.client.prefixes.set(guildId, value);
+            } else {
+                await db(supabase.from('bot_settings').upsert({ guild_id: guildId, [key]: value }));
+            }
             return reply(message, 'success', 'Settings Saved', `${key} = ${isChannel ? `<#${value}>` : value}`);
         }
 
@@ -379,7 +387,7 @@ const subCommands = {
         const [data, an, ar] = await Promise.all([get('bot_settings', '*'), get('antinuke', 'enabled'), get('antiraid', 'enabled')]);
         const ch = id => (id ? `<#${id}>` : '*not set*');
         return reply(message, 'info', '⚙️ Bot Settings', [
-            `**Prefix:** \`${data?.prefix || '!'}\``,
+            `**Prefix:** \`${message.client.prefixes.get(guildId) || '!'}\``,
             `**Log:** ${ch(data?.log_channel)}`,
             `**Welcome:** ${ch(data?.welcome_channel)}`,
             `**Leave:** ${ch(data?.leave_channel)}`,

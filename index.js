@@ -49,6 +49,7 @@ client.prefixes = new Map();
 client.languages = new Map();
 client.snipes = new Map();
 client.disabledCommands = new Map(); // guildId -> Set von Befehlen
+client.wordfilters = new Map();
 
 // Ein Fehler in einem Event darf die anderen nicht stoppen
 const on = (event, handler) => client.on(event, async (...args) => {
@@ -109,10 +110,12 @@ async function getPrefix(guildId) {
 }
 
 // ========== COMMAND LOADER ==========
-function register(name, command, category) {
+const owners = new Map(); // Befehl -> Datei
+function register(name, command, category, file) {
     for (const key of [name, ...(command.aliases || [])]) {
         const existing = client.commands.get(key);
-        if (existing && existing !== command) console.warn(`⚠️ Doppelter Befehl/Alias: ${key}`);
+        if (existing && existing !== command) console.warn(`⚠️ Doppelt: ${key} (${owners.get(key)} -> ${file})`);
+        owners.set(key, file);
         client.commands.set(key, command);
     }
     if (!client.categories.has(category)) client.categories.set(category, []);
@@ -125,11 +128,13 @@ function loadCommands() {
         const mod = require(path.join(modelsPath, file));
         if (mod.subCommands) {
             for (const [name, cmd] of Object.entries(mod.subCommands)) {
-                register(name, cmd, cmd.category || mod.category || 'Sonstiges');
+                register(name, cmd, cmd.category || mod.category || 'Sonstiges', file);
             }
         } else if (mod.name) {
-            register(mod.name, mod, mod.category || 'Sonstiges');
+            register(mod.name, mod, mod.category || 'Sonstiges', file);
         }
+        // Module mit eigenen Events starten (z. B. Anti-Nuke)
+        if (typeof mod.init === 'function') mod.init(client, supabase);
     }
     console.log(`📦 ${client.commands.size} Befehle/Aliase geladen`);
 }
@@ -156,9 +161,25 @@ client.once(Events.ClientReady, async () => {
     }
 });
 
+// ========== WORDFILTER ==========
+async function isFiltered(message) {
+    if (message.member?.permissions.has(PermissionFlagsBits.ManageMessages)) return false;
+    const guildId = message.guild.id;
+    if (!client.wordfilters.has(guildId)) {
+        const { data, error } = await supabase.from('wordfilter').select('word').eq('guild_id', guildId);
+        if (error) return false;
+        client.wordfilters.set(guildId, data.map(w => w.word));
+    }
+    const words = message.content.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+    if (!client.wordfilters.get(guildId).some(w => words.includes(w))) return false;
+    await message.delete().catch(() => {});
+    return true;
+}
+
 // ========== MESSAGES ==========
 on('messageCreate', async message => {
     if (message.author.bot || !message.guild) return;
+    if (await isFiltered(message)) return;
 
     const results = await Promise.allSettled(
         [trackMessage, handleAfkReturn, handleLevelingMessage, handleCountingMessage]
@@ -357,8 +378,9 @@ on('voiceStateUpdate', async (oldState, newState) => {
     const after = newState.channelId;
     if (before === after) return; // Mute, Deaf usw.
 
-    if (!before) await trackVoiceStart(newState, supabase);
-    if (!after) await trackVoiceEnd(oldState, supabase);
+    // beim Wechsel wird die Zeit pro Channel gezählt
+    if (before) await trackVoiceEnd(oldState, supabase);
+    if (after) await trackVoiceStart(newState, supabase);
 
     // auch beim Wechsel aus einem anderen Channel
     if (after) await handleJoinToCreate(newState, client, supabase);
@@ -417,7 +439,10 @@ on('messageDelete', async message => {
     await handleMessageDelete(message, supabase);
 });
 
-on('messageUpdate', (o, n) => logEvent.messageEdit(o, n));
+on('messageUpdate', async (o, n) => {
+    if (n.guild && n.author && !n.author.bot && await isFiltered(n)) return;
+    await logEvent.messageEdit(o, n);
+});
 on('messageDeleteBulk', (messages, channel) => logEvent.messageDeleteBulk(messages, channel));
 
 // ========== MEMBER JOIN / LEAVE ==========

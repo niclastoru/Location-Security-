@@ -76,19 +76,19 @@ function editor(config, target) {
         return builder;
     };
     const category = select(new ChannelSelectMenuBuilder().setChannelTypes(ChannelType.GuildCategory),
-        'tkb_category', '📁 Kategorie für neue Tickets', config.categoryId ? [config.categoryId] : []);
+        'tkb_category', '📁 Category for new tickets', config.categoryId ? [config.categoryId] : []);
     const log = select(new ChannelSelectMenuBuilder().setChannelTypes(ChannelType.GuildText),
-        'tkb_log', '📊 Log-Channel (Transkripte)', config.logChannelId ? [config.logChannelId] : []);
-    const roles = new RoleSelectMenuBuilder().setCustomId('tkb_roles').setPlaceholder('👥 Staff-Rollen')
+        'tkb_log', '📊 Log channel (transcripts)', config.logChannelId ? [config.logChannelId] : []);
+    const roles = new RoleSelectMenuBuilder().setCustomId('tkb_roles').setPlaceholder('👥 Staff roles')
         .setMinValues(0).setMaxValues(10);
     if (config.staffRoles.length) roles.setDefaultRoles(...config.staffRoles);
 
     return v2([
         panelCard(config, true),
         row(button('tkb_text', '✏️ Text & Design', ButtonStyle.Primary), button('tkb_add', '➕ Button'),
-            button('tkb_remove', '➖ Button'), button('tkb_send', '🚀 Senden', ButtonStyle.Success)),
+            button('tkb_remove', '➖ Button'), button('tkb_send', '🚀 Send', ButtonStyle.Success)),
         row(category), row(roles), row(log),
-        text(`-# Panel wird gesendet in <#${target}> • alles wird automatisch gespeichert`)
+        text(`-# Panel will be sent to <#${target}> • everything is saved automatically`)
     ]);
 }
 
@@ -106,11 +106,11 @@ async function askModal(interaction, title, fields) {
 }
 
 async function editText(click, config) {
-    const form = await askModal(click, 'Panel bearbeiten', [
-        ['title', 'Titel', config.title, true, false, 100],
-        ['description', 'Text', config.description, true, true, 1500],
-        ['color', 'Farbe (z. B. #FF0000)', config.color, false, false, 7],
-        ['image', 'Bild-URL (https://...)', config.image, false, false, 500]
+    const form = await askModal(click, 'Edit panel', [
+        ['title', 'Title', config.title, true, false, 100],
+        ['description', 'Description', config.description, true, true, 1500],
+        ['color', 'Color (e.g. #FF0000)', config.color, false, false, 7],
+        ['image', 'Image URL (https://...)', config.image, false, false, 500]
     ]);
     if (!form) return null;
     const get = key => form.fields.getTextInputValue(key).trim();
@@ -122,11 +122,11 @@ async function editText(click, config) {
 }
 
 async function addButton(click, config) {
-    const form = await askModal(click, 'Neuer Button', [
-        ['label', 'Beschriftung', '', true, false, 40],
+    const form = await askModal(click, 'New button', [
+        ['label', 'Label', '', true, false, 40],
         ['emoji', 'Emoji (optional)', '', false, false, 60],
-        ['style', 'Farbe: blau, grau, grün, rot', 'grau', false, false, 5],
-        ['welcome', 'Begrüßung im Ticket (optional)', '', false, true, 1000]
+        ['style', 'Color: blue, gray, green, red', 'gray', false, false, 5],
+        ['welcome', 'Welcome message in ticket (optional)', '', false, true, 1000]
     ]);
     if (!form) return null;
     const get = key => form.fields.getTextInputValue(key).trim();
@@ -140,13 +140,13 @@ async function addButton(click, config) {
 }
 
 async function removeButton(click, config) {
-    const menu = new StringSelectMenuBuilder().setCustomId('tkb_which').setPlaceholder('Welcher Button?')
+    const menu = new StringSelectMenuBuilder().setCustomId('tkb_which').setPlaceholder('Which button?')
         .addOptions(config.buttons.map(b => ({ label: b.label, value: b.key })));
     const response = await click.reply({ components: [row(menu)], flags: MessageFlags.Ephemeral, withResponse: true });
     const pick = await response.resource.message.awaitMessageComponent({ time: 60000 }).catch(() => null);
     if (!pick) return;
     config.buttons = config.buttons.filter(b => b.key !== pick.values[0]);
-    await pick.update({ content: '✅ Entfernt.', components: [] });
+    await pick.update({ content: '✅ Removed.', components: [] });
 }
 
 async function openEditor(message, args, { supabase }) {
@@ -159,7 +159,7 @@ async function openEditor(message, args, { supabase }) {
     collector.on('collect', async click => {
         try {
             if (click.user.id !== author.id) {
-                return await click.reply({ content: 'Nicht dein Editor.', flags: MessageFlags.Ephemeral });
+                return await click.reply({ content: 'This is not your editor.', flags: MessageFlags.Ephemeral });
             }
             const id = click.customId;
             const refresh = async interaction => {
@@ -178,28 +178,28 @@ async function openEditor(message, args, { supabase }) {
                 if (form) await refresh(form);
             } else if (id === 'tkb_add') {
                 if (config.buttons.length >= MAX_BUTTONS) {
-                    return await click.reply({ content: `Max. ${MAX_BUTTONS} Buttons.`, flags: MessageFlags.Ephemeral });
+                    return await click.reply({ content: `Max. ${MAX_BUTTONS} buttons.`, flags: MessageFlags.Ephemeral });
                 }
                 const form = await addButton(click, config);
                 if (form) await refresh(form);
             } else if (id === 'tkb_remove') {
                 if (config.buttons.length < 2) {
-                    return await click.reply({ content: 'Ein Button muss bleiben.', flags: MessageFlags.Ephemeral });
+                    return await click.reply({ content: 'At least one button is required.', flags: MessageFlags.Ephemeral });
                 }
                 await removeButton(click, config);
                 await refresh();
             } else if (id === 'tkb_send') {
                 if (!config.categoryId || !config.staffRoles.length) {
-                    return await click.reply({ content: 'Wähle zuerst Kategorie und Staff-Rollen.', flags: MessageFlags.Ephemeral });
+                    return await click.reply({ content: 'Select a category and staff roles first.', flags: MessageFlags.Ephemeral });
                 }
                 await click.deferReply({ flags: MessageFlags.Ephemeral });
                 await saveConfig(supabase, guild.id, config);
                 await target.send(v2([panelCard(config)]));
-                await click.editReply(`✅ Panel gesendet in ${target}`);
+                await click.editReply(`✅ Panel sent to ${target}`);
             }
         } catch (error) {
             console.error('Ticket editor:', error);
-            const reply = { content: '❌ Fehler, siehe Konsole.', flags: MessageFlags.Ephemeral };
+            const reply = { content: '❌ Error, check the console.', flags: MessageFlags.Ephemeral };
             await (click.deferred || click.replied ? click.followUp(reply) : click.reply(reply)).catch(() => {});
         }
     });
@@ -211,18 +211,18 @@ const opening = new Set();
 async function openTicket(interaction, supabase, key) {
     const { guild, user, client } = interaction;
     const lock = `${guild.id}:${user.id}`;
-    if (opening.has(lock)) return interaction.editReply('⏳ Dein Ticket wird schon erstellt.');
+    if (opening.has(lock)) return interaction.editReply('⏳ Your ticket is already being created.');
     opening.add(lock);
     try {
         const config = await getConfig(supabase, guild.id);
         const type = config.buttons.find(b => b.key === key);
         if (!type || !guild.channels.cache.has(config.categoryId)) {
-            return await interaction.editReply('❌ Panel veraltet oder Kategorie fehlt. Bitte sag einem Admin Bescheid.');
+            return await interaction.editReply('❌ Panel is outdated or the category is missing. Please tell an admin.');
         }
         const open = await db(supabase.from('tickets').select('channel_id')
             .eq('guild_id', guild.id).eq('creator_id', user.id).eq('status', 'open'));
         const existing = open.find(t => guild.channels.cache.has(t.channel_id));
-        if (existing) return await interaction.editReply(`Du hast schon ein Ticket: <#${existing.channel_id}>`);
+        if (existing) return await interaction.editReply(`You already have a ticket: <#${existing.channel_id}>`);
 
         const [counter] = await db(supabase.from('ticket_counter').select('counter').eq('guild_id', guild.id).limit(1));
         const number = counter?.counter || 1;
@@ -255,7 +255,7 @@ async function openTicket(interaction, supabase, key) {
             .addActionRowComponents(row(button('tk_close', 'Close', ButtonStyle.Danger).setEmoji('🔒'),
                 button('tk_claim', 'Claim', ButtonStyle.Primary).setEmoji('📋')));
         await channel.send(v2([box], { users: [user.id], roles: staff }));
-        return await interaction.editReply(`✅ Ticket erstellt: ${channel}`);
+        return await interaction.editReply(`✅ Ticket created: ${channel}`);
     } finally {
         opening.delete(lock);
     }
@@ -289,7 +289,7 @@ async function closeTicket(channel, member, supabase) {
         messages.push(...batch.values());
         before = batch.last().id;
     }
-    const rows = messages.reverse().map(m => `<p><b>${escapeHtml(m.author.tag)}</b> <small>${new Date(m.createdTimestamp).toLocaleString('de-DE')}</small><br>${escapeHtml(m.content)} ${m.attachments.map(a => `<a href="${escapeHtml(a.url)}">${escapeHtml(a.name)}</a>`).join(' ')}</p>`).join('\n');
+    const rows = messages.reverse().map(m => `<p><b>${escapeHtml(m.author.tag)}</b> <small>${new Date(m.createdTimestamp).toLocaleString('en-GB')}</small><br>${escapeHtml(m.content)} ${m.attachments.map(a => `<a href="${escapeHtml(a.url)}">${escapeHtml(a.name)}</a>`).join(' ')}</p>`).join('\n');
     const html = `<!DOCTYPE html><meta charset="UTF-8"><body style="font-family:sans-serif;background:#1a1b1e;color:#ddd;white-space:pre-wrap"><h2>${escapeHtml(ticket.ticket_id)} • ${escapeHtml(ticket.type)}</h2>${rows}</body>`;
     const filename = `transcript_${ticket.ticket_id}.html`;
 

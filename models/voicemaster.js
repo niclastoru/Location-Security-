@@ -1,5 +1,6 @@
+const sharp = require('sharp');
 const {
-    ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    ContainerBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, TextDisplayBuilder, SeparatorBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
     ModalBuilder, TextInputBuilder, TextInputStyle, UserSelectMenuBuilder,
     MessageFlags, ChannelType, PermissionFlagsBits: P, Events
 } = require('discord.js');
@@ -91,6 +92,11 @@ const ACTIONS = {
         await setOwner(supabase, config, channel, target.id);
         return good(`${target} is now the owner.`);
     },
+    allow: async ({ channel, target }) => {
+        if (!target) return bad('Choose a user.');
+        await channel.permissionOverwrites.edit(target.id, { ViewChannel: true, Connect: true });
+        return good(`${target} can always join.`);
+    },
     ban: async ({ channel, member, target }) => {
         if (!target || target.id === member.id) return bad('Choose another user.');
         if (target.permissions.has(P.Administrator)) return bad('You cannot ban an admin.');
@@ -140,24 +146,100 @@ async function runAction(name, member, supabase, extra = {}) {
 }
 
 // ===================== INTERFACE =====================
-// [Button-ID, Emoji, Beschreibung]
-const BUTTONS = [
-    ['lock', '🔒', 'Lock'], ['unlock', '🔓', 'Unlock'], ['hide', '👻', 'Hide'], ['reveal', '👁️', 'Reveal'], ['rename', '✏️', 'Rename'],
-    ['limit_plus', '⬆️', 'Limit up'], ['limit_minus', '⬇️', 'Limit down'], ['claim', '👑', 'Claim'], ['transfer', '➡️', 'Transfer'], ['delete', '🗑️', 'Delete'],
-    ['disconnect', '👢', 'Disconnect user'], ['activity', '🎮', 'Activity'], ['info', 'ℹ️', 'Info']
+// Icons als SVG (48x48), für Bild und Buttons
+const line = d => `<path d="${d}" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
+const solid = d => `<path d="${d}" fill="#fff"/>`;
+const head = (x, y) => `<circle cx="${x}" cy="${y}" r="9" fill="#fff"/>`;
+const ICONS = {
+    lock: line('M10 22h28v20H10z M15 22v-8a9 9 0 0 1 18 0v8'),
+    unlock: line('M10 22h28v20H10z M15 22v-8a9 9 0 0 1 18 0v3'),
+    hide: solid('M24 5C13 5 9 14 9 23v20l5-4 5 4 5-4 5 4 5-4 5 4V23C39 14 35 5 24 5z') + '<circle cx="18" cy="21" r="3.5" fill="#0a0a0a"/><circle cx="30" cy="21" r="3.5" fill="#0a0a0a"/>',
+    reveal: line('M3 24C9 14 16 10 24 10s15 4 21 14c-6 10-13 14-21 14S9 34 3 24z') + '<circle cx="24" cy="24" r="7" fill="#fff"/>',
+    kick: head(29, 14) + solid('M13 42c0-22 32-22 32 0z') + line('M4 8l10 10M14 8L4 18'),
+    ban: line('M24 6a18 18 0 1 0 .1 0z M11 11l26 26'),
+    unban: line('M8 26l11 11 21-24'),
+    allow: solid('M24 4l6 13 14 2-10 10 3 14-13-7-13 7 3-14L4 19l14-2z'),
+    limit: head(24, 13) + solid('M7 43c0-24 34-24 34 0z'),
+    rename: line('M8 40l3-11L32 8l8 8-21 21z M28 12l8 8'),
+    claim: line('M24 5a7 7 0 0 0-7 7v11a7 7 0 0 0 14 0V12a7 7 0 0 0-7-7z M10 22c0 19 28 19 28 0 M24 37v7 M16 44h16'),
+    transfer: solid('M5 14l10 9 9-16 9 16 10-9-4 24H9z M9 41h30v4H9z')
+};
+
+// [ID, Titel, Beschreibung, Ersatz-Emoji]
+const TILES = [
+    ['lock', 'Lock', 'Nobody new joins', '🔒'], ['unlock', 'Unlock', 'Everybody can join', '🔓'],
+    ['hide', 'Hide', 'Nobody sees it', '👻'], ['reveal', 'Show', 'Everybody sees it', '👁️'],
+    ['kick', 'Kick', 'Throw somebody out', '👢'], ['ban', 'Ban', 'Can’t come back', '🚫'],
+    ['unban', 'Unban', 'May come back', '✅'], ['allow', 'Allow', 'Always gets in', '⭐'],
+    ['limit', 'Limit', 'How many fit in', '👤'], ['rename', 'Rename', 'A new name', '✏️'],
+    ['claim', 'Claim', 'When the owner left', '🎙️'], ['transfer', 'Transfer', 'Give it away', '👑']
 ];
 
-function interfaceCard() {
-    const lines = BUTTONS.map(([, emoji, label]) => `${emoji} ${label}`);
-    const box = card(0x5865F2, '## 🎙️ VoiceMaster\nJoin **➕ Join to Create**, then control your channel here.')
-        .addSeparatorComponents(new SeparatorBuilder())
-        .addTextDisplayComponents(text(lines.join(' • ')))
-        .addSeparatorComponents(new SeparatorBuilder());
-    for (let i = 0; i < BUTTONS.length; i += 5) {
-        box.addActionRowComponents(new ActionRowBuilder().addComponents(BUTTONS.slice(i, i + 5).map(([id, emoji]) =>
-            new ButtonBuilder().setCustomId(`vm_${id}`).setEmoji(emoji).setStyle(ButtonStyle.Secondary))));
+async function renderPanel(client) {
+    const label = (x, y, value, size, opacity = 1, anchor = 'middle') =>
+        `<text x="${x}" y="${y}" font-family="DejaVu Sans, sans-serif" font-size="${size}" font-weight="${opacity < 1 ? 400 : 700}" fill="#fff" fill-opacity="${opacity}" text-anchor="${anchor}">${value}</text>`;
+    const tiles = TILES.map(([id, title, description], i) => {
+        const x = 36 + (i % 4) * 236;
+        const y = 140 + Math.floor(i / 4) * 188;
+        return `<rect x="${x}" y="${y}" width="220" height="172" rx="18" fill="#fff" fill-opacity="0.045" stroke="#fff" stroke-opacity="0.1"/>` +
+            `<g transform="translate(${x + 86} ${y + 24})">${ICONS[id]}</g>` +
+            label(x + 110, y + 114, title, 27) + label(x + 110, y + 147, description, 16, 0.55);
+    }).join('');
+    let dots = '';
+    for (let x = 20; x < 1000; x += 34) {
+        for (let y = 20; y < 720; y += 34) dots += `<circle cx="${x}" cy="${y}" r="1.2" fill="#fff" fill-opacity="0.07"/>`;
     }
-    return box;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="720">
+        <rect width="1000" height="720" rx="28" fill="#0a0a0a"/>${dots}
+        <circle cx="86" cy="72" r="48" fill="#fff"/>
+        ${label(156, 68, 'Your Voice Channel', 40, 1, 'start')}
+        ${label(156, 103, 'Every button below does what its tile shows', 20, 0.6, 'start')}${tiles}</svg>`;
+    const layers = [];
+    try {
+        const res = await fetch(client.user.displayAvatarURL({ extension: 'png', size: 128 }), { signal: AbortSignal.timeout(5000) });
+        const mask = Buffer.from('<svg width="90" height="90"><circle cx="45" cy="45" r="45"/></svg>');
+        const avatar = await sharp(Buffer.from(await res.arrayBuffer())).resize(90, 90)
+            .composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
+        layers.push({ input: avatar, left: 41, top: 27 });
+    } catch {
+        // ohne Avatar bleibt der weiße Kreis
+    }
+    return sharp(Buffer.from(svg)).composite(layers).png().toBuffer();
+}
+
+// eigene weiße Icons als Bot-Emojis hochladen (nur beim ersten Mal)
+async function buttonEmojis(client) {
+    const emojis = {};
+    try {
+        const existing = await client.application.emojis.fetch();
+        for (const [id] of TILES) {
+            const name = `akhi_vm_${id}`;
+            let emoji = existing.find(e => e.name === name);
+            if (!emoji) {
+                const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 48 48">${ICONS[id]}</svg>`;
+                emoji = await client.application.emojis.create({ name, attachment: await sharp(Buffer.from(icon)).png().toBuffer() });
+            }
+            emojis[id] = emoji.id;
+        }
+    } catch (error) {
+        console.error('VoiceMaster Emojis:', error.message);
+    }
+    return emojis;
+}
+
+async function interfacePayload(client, jtcId) {
+    const emojis = await buttonEmojis(client);
+    const box = new ContainerBuilder()
+        .addTextDisplayComponents(text(`## 🎙️ VoiceMaster\n**1.** Join <#${jtcId}> and you get your own voice channel\n**2.** Press a button to change it`))
+        .addMediaGalleryComponents(new MediaGalleryBuilder()
+            .addItems(new MediaGalleryItemBuilder().setURL('attachment://voicemaster.png')))
+        .addSeparatorComponents(new SeparatorBuilder());
+    for (let i = 0; i < TILES.length; i += 4) {
+        box.addActionRowComponents(new ActionRowBuilder().addComponents(TILES.slice(i, i + 4).map(([id, , , fallback]) =>
+            new ButtonBuilder().setCustomId(`vm_${id}`).setEmoji(emojis[id] || fallback).setStyle(ButtonStyle.Secondary))));
+    }
+    box.addTextDisplayComponents(text('-# It disappears by itself when everybody left'));
+    return { ...v2([box]), files: [{ attachment: await renderPanel(client), name: 'voicemaster.png' }] };
 }
 
 // wird von index.js aufgerufen
@@ -167,29 +249,33 @@ async function handleVoiceMasterButton(interaction, client, supabase) {
     const { member, guild } = interaction;
 
     // Modal muss vor jeder anderen Antwort kommen
-    if (name === 'rename') {
+    if (name === 'rename' || name === 'limit') {
         const modalId = `vm_modal_${interaction.id}`;
-        await interaction.showModal(new ModalBuilder().setCustomId(modalId).setTitle('Rename channel').addComponents(
-            new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('New name')
+        await interaction.showModal(new ModalBuilder().setCustomId(modalId).setTitle(name === 'limit' ? 'User limit' : 'Rename channel').addComponents(
+            new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel(name === 'limit' ? 'Limit (0-99, 0 = unlimited)' : 'New name')
                 .setStyle(TextInputStyle.Short).setMaxLength(90).setRequired(true))));
         const form = await interaction.awaitModalSubmit({ time: 120000, filter: i => i.customId === modalId }).catch(() => null);
         if (!form) return;
         await form.deferReply({ flags: MessageFlags.Ephemeral });
-        const r = await runAction('rename', form.member, supabase, { value: form.fields.getTextInputValue('name').trim() });
+        const r = await runAction(name, form.member, supabase, { value: form.fields.getTextInputValue('name').trim() });
         return form.editReply(result(r.ok, r.content));
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (!ACTIONS[name]) return interaction.editReply(result(false, 'Unknown button. Ask an admin to run `voicemaster panel`.'));
 
-    if (name === 'transfer' || name === 'kick') {
+    const PICK = {
+        transfer: '👑 New owner?', kick: '👢 Kick who?', ban: '🚫 Ban who?',
+        unban: '✅ Unban who?', allow: '⭐ Always allow who?'
+    };
+    if (PICK[name]) {
         const menu = new UserSelectMenuBuilder().setCustomId('vmpick').setPlaceholder('Choose a user');
-        const reply = await interaction.editReply(v2([card(0x5865F2, name === 'kick' ? '👢 Disconnect who?' : '➡️ New owner?')
+        const reply = await interaction.editReply(v2([card(0x5865F2, PICK[name])
             .addActionRowComponents(new ActionRowBuilder().addComponents(menu))]));
         const pick = await reply.awaitMessageComponent({ time: 60000 }).catch(() => null);
         if (!pick) return interaction.editReply(result(false, 'Timed out.'));
         await pick.deferUpdate();
-        const target = await guild.members.fetch(pick.values[0]);
+        const target = await guild.members.fetch(pick.values[0]).catch(() => null);
         const r = await runAction(name, member, supabase, { target });
         return interaction.editReply(result(r.ok, r.content));
     }
@@ -271,7 +357,9 @@ async function admin(message, action, supabase) {
     if (!message.member.permissions.has(P.Administrator)) return result(false, 'You need **Administrator**.');
     const { guild, client } = message;
     if (action === 'panel') {
-        await message.channel.send(v2([interfaceCard()]));
+        const config = await loadConfig(guild.id, supabase);
+        if (!config) return result(false, 'Run `vm setup` first.');
+        await message.channel.send(await interfacePayload(client, config.jtcChannel));
         return result(true, 'Panel sent.');
     }
     await removeSystem(guild, supabase);
@@ -285,7 +373,7 @@ async function admin(message, action, supabase) {
             { id: client.user.id, allow: [P.ViewChannel, P.SendMessages] }
         ]
     });
-    await panel.send(v2([interfaceCard()]));
+    await panel.send(await interfacePayload(client, jtc.id));
     await db(supabase.from('voicemaster_config').insert({
         guild_id: guild.id, jtc_channel: jtc.id, interface_channel: panel.id
     }));
@@ -294,7 +382,7 @@ async function admin(message, action, supabase) {
 }
 
 // ===================== COMMANDS =====================
-const USER_ACTIONS = ['lock', 'unlock', 'hide', 'reveal', 'claim', 'transfer', 'limit', 'rename', 'ban', 'unban', 'kick', 'delete', 'info'];
+const USER_ACTIONS = ['lock', 'unlock', 'hide', 'reveal', 'claim', 'transfer', 'allow', 'limit', 'rename', 'ban', 'unban', 'kick', 'delete', 'info'];
 const HELP = `## 🎙️ VoiceMaster\n${USER_ACTIONS.map(a => `\`vm ${a}\``).join(' ')}\n\n**Admin:** \`vm setup\` \`vm panel\` \`vm reset\``;
 
 async function userCommand(message, action, args, supabase) {

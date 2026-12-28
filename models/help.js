@@ -1,236 +1,132 @@
-const { 
-    ActionRowBuilder, 
-    StringSelectMenuBuilder, 
-    EmbedBuilder, 
-    ButtonBuilder, 
-    ButtonStyle,
-    ModalBuilder,
-    TextInputBuilder,
-    TextInputStyle
+const {
+    ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SectionBuilder, ThumbnailBuilder,
+    ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle,
+    ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags
 } = require('discord.js');
+
+const ICONS = {
+    Admin: '⚙️', Booster: '🚀', Fun: '🎮', Giveaway: '🎉', Logs: '📋', Moderation: '🛡️', Music: '🎵',
+    Server: '🌐', Stats: '📈', Tickets: '🎫', Utility: '🔧', Voicemaster: '🎙️', Games: '🎲', Counting: '🔢'
+};
+
+// jeder Befehl nur einmal, egal wie viele Aliase er hat
+function uniqueCommands(client) {
+    const keys = new Map(); // Befehl -> alle Namen, unter denen er läuft
+    for (const [key, command] of client.commands) {
+        if (!keys.has(command)) keys.set(command, []);
+        keys.get(command).push(key);
+    }
+    return [...keys].map(([command, names]) => {
+        const name = names.find(n => !command.aliases?.includes(n)) || names[0];
+        return {
+            name,
+            aliases: names.filter(n => n !== name),
+            category: command.category || 'Other',
+            description: command.description || 'No description',
+            permissions: command.permissions
+        };
+    }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// ===================== UI =====================
+const text = content => new TextDisplayBuilder().setContent(String(content).slice(0, 3800));
+const v2 = box => ({ components: [box], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+const page = content => new ContainerBuilder().setAccentColor(0xFFFFFF).addTextDisplayComponents(text(content));
+const button = (id, label, emoji) =>
+    new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(ButtonStyle.Secondary);
+
+function list(commands, prefix) {
+    const long = commands.map(c => `**${prefix}${c.name}** – ${c.description}`).join('\n');
+    // zu lang: nur die Namen zeigen
+    return long.length <= 3500 ? long : commands.map(c => `\`${prefix}${c.name}\``).join(' ');
+}
+
+function detail(command, prefix) {
+    return [
+        `## ${prefix}${command.name}`,
+        command.description,
+        '',
+        `**Category:** ${command.category}`,
+        `**Aliases:** ${command.aliases.map(a => `\`${a}\``).join(' ') || 'none'}`,
+        `**Permission:** ${command.permissions || 'everyone'}`
+    ].join('\n');
+}
 
 module.exports = {
     name: 'help',
+    aliases: ['h', 'commands'],
     category: 'Utility',
-    description: 'Shows all available commands with search',
+    description: 'Shows all commands',
 
     async execute(message, args, { client }) {
-        // Sammle alle Commands manuell aus client.commands
-        const categories = new Map();
-        
-        for (const [cmdName, cmdData] of client.commands) {
-            // Prüfe ob es ein gültiger Command ist
-            if (cmdData && typeof cmdData === 'object' && cmdData.description) {
-                const category = cmdData.category || 'Uncategorized';
-                
-                if (!categories.has(category)) {
-                    categories.set(category, []);
-                }
-                
-                // Verhindere doppelte Einträge (durch Aliase)
-                const existing = categories.get(category).find(c => c.name === cmdName);
-                if (!existing) {
-                    categories.get(category).push({
-                        name: cmdName,
-                        aliases: cmdData.aliases || [],
-                        description: cmdData.description || 'No description'
-                    });
-                }
-            }
+        const prefix = client.prefixes.get(message.guild.id) || '!';
+        const commands = uniqueCommands(client);
+
+        // ,help <Befehl>
+        if (args.length) {
+            const query = args.join(' ').toLowerCase();
+            const found = commands.find(c => c.name === query || c.aliases.includes(query));
+            return message.reply(v2(page(found ? detail(found, prefix) : `❌ Command \`${query.slice(0, 50)}\` not found.`)));
         }
-        
-        if (categories.size === 0) {
-            return message.reply('❌ No commands found! Please check the bot setup.');
-        }
-        
-        const sortedCategories = Array.from(categories.keys()).sort();
-        
-        // Emojis für Kategorien
-        const categoryEmojis = {
-            'Moderation': '🛡️', 'Utility': '🔧', 'Fun': '🎮', 'Music': '🎵',
-            'Admin': '⚙️', 'Server': '🌐', 'Team': '👥', 'Stats': '📈',
-            'Voicemaster': '🎤', 'Logs': '📋', 'Games': '🎲', 'Miscellaneous': '📦',
-            'Settings': '⚙️', 'Tickets': '🎫', 'Developer': '🔧', 'Counting': '🔢',
-            'Uncategorized': '📁'
-        };
-        
-        const categoryColors = {
-            'Moderation': 0xFF4D4D, 'Utility': 0x00D4FF, 'Fun': 0xFF9E00,
-            'Music': 0x1ED760, 'Admin': 0xE74C3C, 'Server': 0x3498DB,
-            'Team': 0x2ECC71, 'Stats': 0x7289DA, 'Voicemaster': 0x5865F2,
-            'Logs': 0x95A5A6, 'Games': 0xE67E22, 'Miscellaneous': 0x607D8B,
-            'Settings': 0x2F3136, 'Tickets': 0x57F287, 'Developer': 0xED4245,
-            'Counting': 0x00FFAA, 'Uncategorized': 0x5865F2
-        };
-        
-        // Dropdown Optionen (max 25)
-        const options = sortedCategories.slice(0, 25).map(cat => ({
-            label: cat,
-            description: `${categories.get(cat).length} commands`,
-            value: cat,
-            emoji: categoryEmojis[cat] || '📁'
-        }));
-        
-        const selectMenu = new StringSelectMenuBuilder()
-            .setCustomId('help_menu')
-            .setPlaceholder('📋 Select a category')
-            .addOptions(options);
-        
-        const searchButton = new ButtonBuilder()
-            .setCustomId('help_search')
-            .setLabel('Search Commands')
-            .setStyle(ButtonStyle.Primary)
-            .setEmoji('🔍');
-        
-        const row1 = new ActionRowBuilder().addComponents(selectMenu);
-        const row2 = new ActionRowBuilder().addComponents(searchButton);
-        
-        const mainEmbed = new EmbedBuilder()
-            .setColor(0x5865F2)
-            .setAuthor({ name: `${client.user.username} • Help Center`, iconURL: client.user.displayAvatarURL() })
-            .setTitle('📚 Command Menu')
-            .setDescription(`**${client.commands.size} commands** available!\nSelect a category from the menu or search for a command.`)
-            .setThumbnail(client.user.displayAvatarURL())
-            .setFooter({ text: `Requested by ${message.author.tag}` })
-            .setTimestamp();
-        
-        const reply = await message.reply({ embeds: [mainEmbed], components: [row1, row2] });
-        
-        // Collector für Buttons und Menüs
-        const collector = reply.createMessageComponentCollector({ time: 180000 });
-        
-        collector.on('collect', async (interaction) => {
-            if (interaction.user.id !== message.author.id) {
-                return interaction.reply({ content: '❌ Only you can use this menu.', ephemeral: true });
-            }
-            
-            // KATEGORIE AUSWAHL
-            if (interaction.customId === 'help_menu') {
-                const categoryName = interaction.values[0];
-                const commands = categories.get(categoryName) || [];
-                const emoji = categoryEmojis[categoryName] || '📁';
-                const color = categoryColors[categoryName] || 0x5865F2;
-                
-                let description = '';
-                for (const cmd of commands) {
-                    const aliases = cmd.aliases.length ? ` (${cmd.aliases.slice(0, 3).join(', ')})` : '';
-                    description += `**${cmd.name}**${aliases}\n${cmd.description}\n\n`;
-                }
-                
-                if (description.length > 4000) {
-                    description = description.substring(0, 3900) + '\n... and more';
-                }
-                
-                const catEmbed = new EmbedBuilder()
-                    .setColor(color)
-                    .setAuthor({ name: `${client.user.username} • Help Center`, iconURL: client.user.displayAvatarURL() })
-                    .setTitle(`${emoji} ${categoryName}`)
-                    .setDescription(description || '*No commands in this category.*')
-                    .setFooter({ text: `${commands.length} commands • Use !help <command> for details` })
-                    .setTimestamp();
-                
-                const backBtn = new ButtonBuilder()
-                    .setCustomId('help_back')
-                    .setLabel('Back to Menu')
-                    .setStyle(ButtonStyle.Secondary)
-                    .setEmoji('🏠');
-                
-                await interaction.update({
-                    embeds: [catEmbed],
-                    components: [new ActionRowBuilder().addComponents(backBtn)]
-                });
-            }
-            
-            // ZURÜCK ZUM MENÜ
-            if (interaction.customId === 'help_back') {
-                await interaction.update({ embeds: [mainEmbed], components: [row1, row2] });
-            }
-            
-            // SUCHEN BUTTON
-            if (interaction.customId === 'help_search') {
-                const modal = new ModalBuilder()
-                    .setCustomId('help_search_modal')
-                    .setTitle('🔍 Search Commands');
-                
-                const input = new TextInputBuilder()
-                    .setCustomId('search_term')
-                    .setLabel('Search term')
-                    .setPlaceholder('ban, play, warn, level...')
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true);
-                
-                modal.addComponents(new ActionRowBuilder().addComponents(input));
-                
-                // Sende das Modal
-                await interaction.showModal(modal);
 
-                // ⭐ FIX: Warte auf die Antwort des Modals direkt hier
-                try {
-                    const modalInteraction = await interaction.awaitModalSubmit({
-                        time: 60000,
-                        filter: (i) => i.customId === 'help_search_modal' && i.user.id === message.author.id
-                    });
+        const categories = [...new Set(commands.map(c => c.category))].sort();
+        const inCategory = name => commands.filter(c => c.category === name);
 
-                    const searchTerm = modalInteraction.fields.getTextInputValue('search_term').toLowerCase();
-                    
-                    const results = [];
-                    for (const [cmdName, cmdData] of client.commands) {
-                        if (cmdData && typeof cmdData === 'object' && cmdData.description) {
-                            if (cmdName.toLowerCase().includes(searchTerm) ||
-                                (cmdData.aliases && cmdData.aliases.some(a => a.toLowerCase().includes(searchTerm))) ||
-                                (cmdData.description && cmdData.description.toLowerCase().includes(searchTerm))) {
-                                
-                                // Duplikate vermeiden
-                                if (!results.find(r => r.name === cmdName)) {
-                                    results.push({
-                                        name: cmdName,
-                                        aliases: cmdData.aliases || [],
-                                        description: cmdData.description
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    
-                    const searchEmbed = new EmbedBuilder()
-                        .setColor(0x00FFAA)
-                        .setAuthor({ name: `${client.user.username} • Help Center`, iconURL: client.user.displayAvatarURL() })
-                        .setTitle(`🔍 Results for "${searchTerm}"`)
-                        .setTimestamp();
-                    
-                    if (results.length === 0) {
-                        searchEmbed.setDescription('❌ No commands found. Try a different search term.');
-                    } else {
-                        let desc = '';
-                        const showCount = Math.min(results.length, 15);
-                        for (let i = 0; i < showCount; i++) {
-                            const cmd = results[i];
-                            const aliases = cmd.aliases.length ? ` (${cmd.aliases.slice(0, 3).join(', ')})` : '';
-                            desc += `**${cmd.name}**${aliases}\n${cmd.description}\n\n`;
-                        }
-                        searchEmbed.setDescription(desc);
-                        searchEmbed.setFooter({ text: `${results.length} result${results.length !== 1 ? 's' : ''} found` });
-                    }
-                    
-                    const backBtn = new ButtonBuilder()
-                        .setCustomId('help_back')
-                        .setLabel('Back to Menu')
-                        .setStyle(ButtonStyle.Secondary)
-                        .setEmoji('🏠');
-                    
-                    await modalInteraction.update({
-                        embeds: [searchEmbed],
-                        components: [new ActionRowBuilder().addComponents(backBtn)]
-                    });
+        const menuRow = new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+            .setCustomId('help_menu').setPlaceholder('📋 Select a category')
+            .addOptions(categories.slice(0, 25).map(name => ({
+                label: name, value: name, emoji: ICONS[name] || '📁',
+                description: `${inCategory(name).length} commands`
+            }))));
 
-                } catch (err) {
-                    // Timeout oder anderer Fehler – nichts tun
+        const home = () => new ContainerBuilder().setAccentColor(0xFFFFFF)
+            .addSectionComponents(new SectionBuilder()
+                .addTextDisplayComponents(text(`## 📚 ${client.user.username} Help\n**${commands.length}** commands in **${categories.length}** categories\nPrefix: \`${prefix}\` • Details: \`${prefix}help <command>\``))
+                .setThumbnailAccessory(new ThumbnailBuilder().setURL(client.user.displayAvatarURL({ size: 256 }))))
+            .addSeparatorComponents(new SeparatorBuilder())
+            .addTextDisplayComponents(text(categories.map(n => `${ICONS[n] || '📁'} **${n}** (${inCategory(n).length})`).join(' • ')))
+            .addActionRowComponents(menuRow)
+            .addActionRowComponents(new ActionRowBuilder().addComponents(button('help_search', 'Search', '🔍')));
+
+        const sub = content => page(content)
+            .addActionRowComponents(menuRow)
+            .addActionRowComponents(new ActionRowBuilder().addComponents(
+                button('help_back', 'Home', '🏠'), button('help_search', 'Search', '🔍')));
+
+        const reply = await message.reply(v2(home()));
+        const collector = reply.createMessageComponentCollector({ idle: 180000 });
+
+        collector.on('collect', async interaction => {
+            try {
+                if (interaction.user.id !== message.author.id) {
+                    return await interaction.reply({ content: '❌ Only you can use this menu.', flags: MessageFlags.Ephemeral });
                 }
+                if (interaction.customId === 'help_back') return await interaction.update(v2(home()));
+
+                if (interaction.customId === 'help_menu') {
+                    const name = interaction.values[0];
+                    return await interaction.update(v2(sub(`## ${ICONS[name] || '📁'} ${name}\n${list(inCategory(name), prefix)}`)));
+                }
+
+                const id = `help_modal_${interaction.id}`;
+                await interaction.showModal(new ModalBuilder().setCustomId(id).setTitle('Search commands').addComponents(
+                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('term')
+                        .setLabel('Search term').setStyle(TextInputStyle.Short).setMaxLength(50).setRequired(true))));
+                const form = await interaction.awaitModalSubmit({ time: 60000, filter: i => i.customId === id }).catch(() => null);
+                if (!form) return;
+
+                const term = form.fields.getTextInputValue('term').toLowerCase();
+                const results = commands.filter(c =>
+                    [c.name, c.description, ...c.aliases].some(v => v.toLowerCase().includes(term)));
+                await form.update(v2(sub(`## 🔍 ${results.length} results for “${term}”\n${list(results.slice(0, 25), prefix) || 'Nothing found.'}`)));
+            } catch (error) {
+                console.error('Help:', error);
             }
         });
-        
+
         collector.on('end', () => {
-            reply.edit({ components: [] }).catch(() => {});
+            // Menü entfernen, Inhalt bleibt
+            reply.edit(v2(page(`## 📚 ${client.user.username} Help\nMenu expired. Type \`${prefix}help\` again.`))).catch(() => {});
         });
     }
 };

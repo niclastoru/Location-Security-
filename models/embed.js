@@ -1,371 +1,392 @@
-const { 
-    EmbedBuilder, 
-    ActionRowBuilder, 
-    ButtonBuilder, 
-    ButtonStyle, 
-    ModalBuilder, 
-    TextInputBuilder, 
-    TextInputStyle,
-    ContainerBuilder,
-    TextDisplayBuilder,
-    SeparatorBuilder,
-    MessageFlags
+const {
+    EmbedBuilder, ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SectionBuilder, ThumbnailBuilder,
+    MediaGalleryBuilder, MediaGalleryItemBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    MessageFlags, PermissionFlagsBits, Events
 } = require('discord.js');
 
-// Embed sessions cache
-const embedSessions = new Map();
+const EMBED_KEYS = ['title', 'description', 'color', 'url', 'author', 'thumbnail', 'image', 'field', 'footer', 'timestamp', 'button'];
+const CONTAINER_KEYS = ['color', 'title', 'text', 'image', 'thumbnail', 'button', 'footer'];
 
-// Helper: Create embed from data
-function createEmbedFromData(data) {
-    const embed = new EmbedBuilder();
-    
-    if (data.title) embed.setTitle(data.title);
-    if (data.description) embed.setDescription(data.description);
-    if (data.color) embed.setColor(parseInt(data.color.replace('#', ''), 16));
-    if (data.author_name) embed.setAuthor({ 
-        name: data.author_name, 
-        iconURL: data.author_icon || null, 
-        url: data.author_url || null 
-    });
-    if (data.thumbnail_url) embed.setThumbnail(data.thumbnail_url);
-    if (data.image_url) embed.setImage(data.image_url);
-    if (data.footer_text) embed.setFooter({ 
-        text: data.footer_text, 
-        iconURL: data.footer_icon || null 
-    });
-    if (data.timestamp !== false) embed.setTimestamp();
-    
-    if (data.fields && data.fields.length > 0) {
-        embed.addFields(data.fields);
+// ===================== PARSER =====================
+// "key: value" pro Zeile; Zeilen ohne Key gehören zum vorherigen Eintrag
+function parse(code, keys) {
+    const blocks = [];
+    let current = null;
+    for (const line of code.split('\n')) {
+        if (line.trim() === '---') {
+            blocks.push({ key: 'separator', value: '' });
+            current = null;
+            continue;
+        }
+        const match = line.match(/^\s*([a-z]+)\s*:\s?(.*)$/i);
+        if (match && keys.includes(match[1].toLowerCase())) {
+            current = { key: match[1].toLowerCase(), value: match[2] };
+            blocks.push(current);
+        } else if (current) {
+            current.value += `\n${line}`;
+        } else if (line.trim()) {
+            throw new Error(`Unknown line: \`${line.slice(0, 50)}\``);
+        }
     }
-    
-    return embed;
+    blocks.forEach(b => { b.value = b.value.trim(); });
+    return blocks;
 }
 
-function getEmbedCode(data) {
-    const embed = createEmbedFromData(data);
-    return JSON.stringify(embed.toJSON(), null, 2);
+function url(value) {
+    if (!/^https?:\/\/\S+$/.test(value)) throw new Error(`Invalid link: \`${value.slice(0, 60)}\``);
+    return value;
 }
-
-// ⭐ Helper: Erstellt den Haupt-Container mit allen Buttons
-function buildMainContainer(session, sessionId, client) {
-    const container = new ContainerBuilder().setAccentColor(0x2B2D31);
-
-    container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(`## 🎨 Embed Builder: ${session.name}`)
-    );
-    container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(`> Use the buttons below to customize this embed.\n> Click **Code** to copy the JSON or **Preview** to see it.`)
-    );
-    container.addSeparatorComponents(new SeparatorBuilder());
-
-    const previewLines = [];
-    if (session.title) previewLines.push(`**${session.title}**`);
-    if (session.description) previewLines.push(session.description);
-    if (session.footer_text) previewLines.push(`*${session.footer_text}*`);
-    if (session.fields.length > 0) previewLines.push(`📋 ${session.fields.length} Field(s)`);
-    
-    container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(previewLines.length > 0 
-            ? `**📝 Live Preview:**\n${previewLines.join('\n')}` 
-            : `**📝 Live Preview:**\n*No content yet. Use the buttons below to start.*`)
-    );
-
-    container.addSeparatorComponents(new SeparatorBuilder());
-    container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(
-            `**📋 Stats:** Title: \`${session.title || 'None'}\` | Color: \`${session.color}\` | Fields: \`${session.fields.length}\`\n` +
-            `**👤 Author:** \`${session.author_name || 'None'}\` | **📌 Footer:** \`${session.footer_text || 'None'}\``
-        )
-    );
-
-    const row1 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`embed_basic_${sessionId}`).setLabel('Basic Info').setStyle(ButtonStyle.Primary).setEmoji('📝'),
-        new ButtonBuilder().setCustomId(`embed_author_${sessionId}`).setLabel('Author').setStyle(ButtonStyle.Secondary).setEmoji('👤'),
-        new ButtonBuilder().setCustomId(`embed_footer_${sessionId}`).setLabel('Footer').setStyle(ButtonStyle.Secondary).setEmoji('📌'),
-        new ButtonBuilder().setCustomId(`embed_images_${sessionId}`).setLabel('Images').setStyle(ButtonStyle.Secondary).setEmoji('🖼️')
-    );
-    const row2 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`embed_fields_${sessionId}`).setLabel('Fields').setStyle(ButtonStyle.Secondary).setEmoji('📋'),
-        new ButtonBuilder().setCustomId(`embed_code_${sessionId}`).setLabel('Code').setStyle(ButtonStyle.Success).setEmoji('📜'),
-        new ButtonBuilder().setCustomId(`embed_preview_${sessionId}`).setLabel('Preview').setStyle(ButtonStyle.Primary).setEmoji('👁️'),
-        new ButtonBuilder().setCustomId(`embed_send_${sessionId}`).setLabel('Send').setStyle(ButtonStyle.Success).setEmoji('📤'),
-        new ButtonBuilder().setCustomId(`embed_cancel_${sessionId}`).setLabel('Cancel').setStyle(ButtonStyle.Danger).setEmoji('🗑️')
-    );
-    
-    container.addActionRowComponents(row1);
-    container.addActionRowComponents(row2);
-
-    return container;
+function color(value) {
+    const hex = value.replace('#', '');
+    if (!/^[0-9a-f]{6}$/i.test(hex)) throw new Error('Color must look like `#FF0000`.');
+    return parseInt(hex, 16);
 }
-
-// Main embed builder function
-async function embedCreate(message, args, client) {
-    const embedName = args[0]?.toLowerCase();
-    
-    if (!embedName) {
-        const embed = new EmbedBuilder().setColor(0xED4245).setDescription('Please provide a name! Usage: `!embed create <name>`');
-        return message.reply({ embeds: [embed] });
-    }
-    
-    const sessionId = `embed_${message.author.id}_${embedName}_${Date.now()}`;
-    
-    embedSessions.set(sessionId, {
-        userId: message.author.id,
-        guildId: message.guild.id,
-        name: embedName,
-        title: null,
-        description: null,
-        color: '#2B2D31',
-        author_name: null,
-        author_icon: null,
-        author_url: null,
-        thumbnail_url: null,
-        image_url: null,
-        footer_text: null,
-        footer_icon: null,
-        timestamp: true,
-        fields: []
-    });
-    
-    const session = embedSessions.get(sessionId);
-    const container = buildMainContainer(session, sessionId, client);
-    
-    const msg = await message.reply({
-        components: [container],
-        flags: MessageFlags.IsComponentsV2
-    });
-    
-    const filter = (i) => i.user.id === message.author.id;
-    const collector = msg.createMessageComponentCollector({ filter, time: 600000 });
-    
-    collector.on('collect', async (interaction) => {
-        const s = embedSessions.get(sessionId);
-        if (!s) return interaction.reply({ content: '❌ Session expired.', ephemeral: true });
-
-        if (interaction.customId === `embed_basic_${sessionId}`) await showBasicInfoModal(interaction, sessionId);
-        else if (interaction.customId === `embed_author_${sessionId}`) await showAuthorModal(interaction, sessionId);
-        else if (interaction.customId === `embed_footer_${sessionId}`) await showFooterModal(interaction, sessionId);
-        else if (interaction.customId === `embed_images_${sessionId}`) await showImagesModal(interaction, sessionId);
-        else if (interaction.customId === `embed_fields_${sessionId}`) await showFieldsMenu(interaction, sessionId);
-        else if (interaction.customId === `embed_code_${sessionId}`) await showEmbedCode(interaction, sessionId);
-        else if (interaction.customId === `embed_preview_${sessionId}`) await showEmbedPreview(interaction, sessionId);
-        else if (interaction.customId === `embed_send_${sessionId}`) {
-            await sendEmbed(interaction, sessionId, message);
-            collector.stop();
-        }
-        else if (interaction.customId === `embed_cancel_${sessionId}`) {
-            embedSessions.delete(sessionId);
-            await interaction.update({ content: '❌ Embed builder cancelled.', components: [], flags: MessageFlags.IsComponentsV2 });
-            collector.stop();
-        }
-        // Field Manager Aktionen
-        else if (interaction.customId === `embed_back_${sessionId}`) {
-            await interaction.update({ components: [buildMainContainer(s, sessionId, client)], flags: MessageFlags.IsComponentsV2 });
-        }
-        else if (interaction.customId === `embed_field_add_${sessionId}`) {
-            await showAddFieldModal(interaction, sessionId, msg, client);
-        }
-        else if (interaction.customId === `embed_field_clear_${sessionId}`) {
-            s.fields = [];
-            await interaction.update({ components: [buildMainContainer(s, sessionId, client)], flags: MessageFlags.IsComponentsV2 });
-            await interaction.followUp({ content: '✅ All fields cleared.', ephemeral: true });
-        }
-        else if (interaction.customId.startsWith(`embed_field_remove_`)) {
-            const fieldId = parseInt(interaction.customId.split('_')[3]);
-            if (s.fields[fieldId]) {
-                s.fields.splice(fieldId, 1);
-                await showFieldsMenu(interaction, sessionId);
-            }
-        }
-    });
-    
-    collector.on('end', () => embedSessions.delete(sessionId));
+function linkButton(value) {
+    const [label, link] = value.split('|').map(s => s.trim());
+    if (!label || !link) throw new Error('Buttons look like `button: Label | https://link`');
+    return new ButtonBuilder().setLabel(label.slice(0, 80)).setStyle(ButtonStyle.Link).setURL(url(link));
 }
-
-// ⭐ MODALS (Verarbeitung direkt im awaitModalSubmit)
-async function showBasicInfoModal(interaction, sessionId) {
-    const session = embedSessions.get(sessionId);
-    const modal = new ModalBuilder().setCustomId(`embed_basic_modal_${sessionId}`).setTitle('Edit Basic Information');
-    
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('Title').setValue(session.title || '').setStyle(TextInputStyle.Short).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('Description').setValue(session.description || '').setStyle(TextInputStyle.Paragraph).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('color').setLabel('Color (Hex)').setValue(session.color).setStyle(TextInputStyle.Short).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('timestamp').setLabel('Timestamp (yes/no)').setValue(session.timestamp ? 'yes' : 'no').setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    
-    await interaction.showModal(modal);
-
-    try {
-        const modalInt = await interaction.awaitModalSubmit({ time: 60000, filter: (i) => i.customId === modal.customId });
-        
-        session.title = modalInt.fields.getTextInputValue('title') || null;
-        session.description = modalInt.fields.getTextInputValue('description') || null;
-        let color = modalInt.fields.getTextInputValue('color');
-        if (!color.startsWith('#')) color = `#${color}`;
-        if (!/^#[0-9A-Fa-f]{6}$/.test(color)) color = '#2B2D31';
-        session.color = color;
-        const tsVal = modalInt.fields.getTextInputValue('timestamp')?.toLowerCase();
-        session.timestamp = tsVal === 'yes' || tsVal === 'true' || tsVal === 'on';
-        
-        // ⭐ WICHTIG: Die Interaktion des Modals bearbeitet jetzt die Hauptnachricht
-        await modalInt.update({ components: [buildMainContainer(session, sessionId, interaction.client)], flags: MessageFlags.IsComponentsV2 });
-    } catch (e) {}
-}
-
-async function showAuthorModal(interaction, sessionId) {
-    const session = embedSessions.get(sessionId);
-    const modal = new ModalBuilder().setCustomId(`embed_author_modal_${sessionId}`).setTitle('Edit Author');
-    
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('Author Name').setValue(session.author_name || '').setStyle(TextInputStyle.Short).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('icon').setLabel('Icon URL').setValue(session.author_icon || '').setStyle(TextInputStyle.Short).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('url').setLabel('Author URL').setValue(session.author_url || '').setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    
-    await interaction.showModal(modal);
-
-    try {
-        const modalInt = await interaction.awaitModalSubmit({ time: 60000, filter: (i) => i.customId === modal.customId });
-        session.author_name = modalInt.fields.getTextInputValue('name') || null;
-        session.author_icon = modalInt.fields.getTextInputValue('icon') || null;
-        session.author_url = modalInt.fields.getTextInputValue('url') || null;
-        await modalInt.update({ components: [buildMainContainer(session, sessionId, interaction.client)], flags: MessageFlags.IsComponentsV2 });
-    } catch (e) {}
-}
-
-async function showFooterModal(interaction, sessionId) {
-    const session = embedSessions.get(sessionId);
-    const modal = new ModalBuilder().setCustomId(`embed_footer_modal_${sessionId}`).setTitle('Edit Footer');
-    
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('text').setLabel('Footer Text').setValue(session.footer_text || '').setStyle(TextInputStyle.Short).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('icon').setLabel('Icon URL').setValue(session.footer_icon || '').setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    
-    await interaction.showModal(modal);
-
-    try {
-        const modalInt = await interaction.awaitModalSubmit({ time: 60000, filter: (i) => i.customId === modal.customId });
-        session.footer_text = modalInt.fields.getTextInputValue('text') || null;
-        session.footer_icon = modalInt.fields.getTextInputValue('icon') || null;
-        await modalInt.update({ components: [buildMainContainer(session, sessionId, interaction.client)], flags: MessageFlags.IsComponentsV2 });
-    } catch (e) {}
-}
-
-async function showImagesModal(interaction, sessionId) {
-    const session = embedSessions.get(sessionId);
-    const modal = new ModalBuilder().setCustomId(`embed_images_modal_${sessionId}`).setTitle('Edit Images');
-    
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('thumbnail').setLabel('Thumbnail URL').setValue(session.thumbnail_url || '').setStyle(TextInputStyle.Short).setRequired(false)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('image').setLabel('Image URL').setValue(session.image_url || '').setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    
-    await interaction.showModal(modal);
-
-    try {
-        const modalInt = await interaction.awaitModalSubmit({ time: 60000, filter: (i) => i.customId === modal.customId });
-        session.thumbnail_url = modalInt.fields.getTextInputValue('thumbnail') || null;
-        session.image_url = modalInt.fields.getTextInputValue('image') || null;
-        await modalInt.update({ components: [buildMainContainer(session, sessionId, interaction.client)], flags: MessageFlags.IsComponentsV2 });
-    } catch (e) {}
-}
-
-async function showAddFieldModal(interaction, sessionId, originalMsg, client) {
-    const modal = new ModalBuilder().setCustomId(`embed_field_add_modal_${sessionId}`).setTitle('Add Field');
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('Field Name').setStyle(TextInputStyle.Short).setRequired(true)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('value').setLabel('Field Value').setStyle(TextInputStyle.Paragraph).setRequired(true)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('inline').setLabel('Inline? (yes/no)').setStyle(TextInputStyle.Short).setRequired(false))
-    );
-    
-    await interaction.showModal(modal);
-
-    try {
-        const modalInt = await interaction.awaitModalSubmit({ time: 60000, filter: (i) => i.customId === modal.customId });
-        const session = embedSessions.get(sessionId);
-        
-        if (session.fields.length >= 25) {
-            return modalInt.reply({ content: '❌ Max 25 fields allowed!', ephemeral: true });
-        }
-
-        const name = modalInt.fields.getTextInputValue('name');
-        const value = modalInt.fields.getTextInputValue('value');
-        const inline = modalInt.fields.getTextInputValue('inline')?.toLowerCase() === 'yes';
-        
-        session.fields.push({ name, value, inline });
-        
-        // Nach dem Hinzufügen zurück zum Hauptmenü
-        await modalInt.update({ components: [buildMainContainer(session, sessionId, client)], flags: MessageFlags.IsComponentsV2 });
-    } catch (e) {}
-}
-
-async function showFieldsMenu(interaction, sessionId) {
-    const session = embedSessions.get(sessionId);
-    const fields = session?.fields || [];
-    
-    const container = new ContainerBuilder().setAccentColor(0x5865F2);
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## 📋 Field Manager\n**Current Fields:** ${fields.length}/25`));
-    
-    let fieldsText = fields.length === 0 ? '*No fields added yet*' : fields.map((f, i) => `**${i+1}. ${f.name}**${f.inline ? ' (inline)' : ''}\n${f.value.substring(0, 100)}`).join('\n\n');
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(fieldsText));
-    container.addSeparatorComponents(new SeparatorBuilder());
-
+function buttonRows(buttons) {
+    if (buttons.length > 25) throw new Error('Max. 25 buttons.');
     const rows = [];
-    const addRow = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`embed_field_add_${sessionId}`).setLabel('Add Field').setStyle(ButtonStyle.Success).setEmoji('➕'),
-        new ButtonBuilder().setCustomId(`embed_field_clear_${sessionId}`).setLabel('Clear All').setStyle(ButtonStyle.Danger).setEmoji('🗑️'),
-        new ButtonBuilder().setCustomId(`embed_back_${sessionId}`).setLabel('Back').setStyle(ButtonStyle.Secondary).setEmoji('↩️')
-    );
-    rows.push(addRow);
+    for (let i = 0; i < buttons.length; i += 5) rows.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + 5)));
+    return rows;
+}
 
-    let currentRow = new ActionRowBuilder();
-    let buttonCount = 0;
-    fields.forEach((field, index) => {
-        if (buttonCount === 5) {
-            rows.push(currentRow);
-            currentRow = new ActionRowBuilder();
-            buttonCount = 0;
+// ===================== SCRIPT: {components}$v{text: ...}$v{end} =====================
+const isScript = code => /^\{(components|embed)\}/i.test(code);
+
+function parseScript(code) {
+    const blocks = [];
+    for (const part of code.split('$v').map(p => p.trim()).filter(Boolean)) {
+        if (!part.startsWith('{') || !part.endsWith('}')) throw new Error(`Missing { or } near \`${part.slice(0, 40)}\``);
+        const inner = part.slice(1, -1);
+        const colon = inner.indexOf(':');
+        const key = (colon < 0 ? inner : inner.slice(0, colon)).trim().toLowerCase();
+        const value = colon < 0 ? '' : inner.slice(colon + 1).trim();
+        const args = value.split('&&').map(a => a.trim());
+
+        if (['components', 'embed'].includes(key)) continue;
+        if (key === 'end') break;
+        if (key === 'section') blocks.push({ key: 'text', value, section: true });
+        else if (key === 'accessory') {
+            const index = blocks.findLastIndex(b => b.section);
+            if (index < 0 || args[0] !== 'thumbnail' || !args[1]) {
+                throw new Error('Use `{accessory: thumbnail && url}` after a `{section: ...}`');
+            }
+            blocks.splice(index, 0, { key: 'thumbnail', value: args[1] });
+        } else if (key === 'button') {
+            const [label, link] = args.filter(a => a.toLowerCase() !== 'link');
+            blocks.push({ key, value: `${label} | ${link}` });
+        } else if (key === 'timestamp') blocks.push({ key, value: value || 'yes' });
+        else if (['author', 'footer', 'field'].includes(key)) blocks.push({ key, value: args.join(' | ') });
+        else blocks.push({ key: key === 'media' ? 'image' : key, value });
+    }
+    const known = ['container', 'separator', ...EMBED_KEYS, ...CONTAINER_KEYS];
+    const unknown = blocks.find(b => !known.includes(b.key));
+    if (unknown) throw new Error(`Unknown block: \`{${unknown.key}}\``);
+    return blocks;
+}
+
+// ===================== PLATZHALTER =====================
+async function variables(message) {
+    const { guild, author, member } = message;
+    const members = guild.members.cache?.size >= guild.memberCount ? guild.members.cache : await guild.members.fetch();
+    const position = [...members.values()].sort((a, b) => a.joinedTimestamp - b.joinedTimestamp)
+        .findIndex(m => m.id === author.id) + 1;
+    const last = position % 100;
+    const suffix = last >= 11 && last <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][position % 10] || 'th';
+    return {
+        'user': author.username, 'user.name': author.username, 'user.id': author.id,
+        'user.mention': `<@${author.id}>`, 'user.display_name': member.displayName,
+        'user.avatar': member.displayAvatarURL({ size: 512 }),
+        'user.join_position': position, 'user.join_position_suffix': `${position}${suffix}`,
+        'guild.name': guild.name, 'guild.id': guild.id, 'guild.count': guild.memberCount,
+        'guild.icon': guild.iconURL({ size: 512 }) || ''
+    };
+}
+const fill = (value, vars) => value.replace(/\{([a-z_.]+)\}/g, (all, key) => (key in vars ? String(vars[key]) : all));
+
+// ===================== EMBED =====================
+function buildEmbed(code, vars) {
+    // fertiger JSON-Code (z. B. von Discohook) geht auch
+    if (code.startsWith('{') && !isScript(code)) {
+        const json = JSON.parse(code);
+        return { embeds: (json.embeds || [json.embed || json]).map(e => new EmbedBuilder(e)), content: json.content };
+    }
+    const embed = new EmbedBuilder();
+    const buttons = [];
+    const blocks = isScript(code) ? parseScript(code) : parse(code, EMBED_KEYS);
+    for (const block of blocks) {
+        const { key } = block;
+        const value = fill(block.value, vars);
+        if (key === 'separator' || !value) continue;
+        if (key === 'title') embed.setTitle(value);
+        if (key === 'description') embed.setDescription(value);
+        if (key === 'color') embed.setColor(color(value));
+        if (key === 'url') embed.setURL(url(value));
+        if (key === 'thumbnail') embed.setThumbnail(url(value));
+        if (key === 'image') embed.setImage(url(value));
+        if (key === 'timestamp' && value.toLowerCase() !== 'no') embed.setTimestamp();
+        if (key === 'button') buttons.push(linkButton(value));
+        if (key === 'author' || key === 'footer') {
+            const [text, icon] = value.split('|').map(s => s.trim());
+            const data = { text, name: text, iconURL: icon ? url(icon) : undefined };
+            if (key === 'author') embed.setAuthor({ name: data.name, iconURL: data.iconURL });
+            else embed.setFooter({ text: data.text, iconURL: data.iconURL });
         }
-        currentRow.addComponents(new ButtonBuilder().setCustomId(`embed_field_remove_${sessionId}_${index}`).setLabel(`${index + 1}. ${field.name.substring(0, 20)}`).setStyle(ButtonStyle.Danger).setEmoji('❌'));
-        buttonCount++;
-    });
-    if (buttonCount > 0) rows.push(currentRow);
-
-    for (const row of rows) container.addActionRowComponents(row);
-
-    // ⭐ WICHTIG: Wenn es ein Button war, updaten wir die Nachricht. Wenn ein Modal, nutzen wir editReply (wird oben schon abgefangen)
-    if (!interaction.replied && !interaction.deferred) {
-        await interaction.update({ components: [container], flags: MessageFlags.IsComponentsV2 });
+        if (key === 'field') {
+            const [name, content, inline] = value.split('|').map(s => s.trim());
+            if (!name || !content) throw new Error('Fields look like `field: Name | Text | inline`');
+            embed.addFields({ name, value: content, inline: inline?.toLowerCase() === 'inline' });
+        }
     }
+    return { embeds: [embed], components: buttonRows(buttons) };
 }
 
-async function showEmbedCode(interaction, sessionId) {
-    const code = getEmbedCode(embedSessions.get(sessionId));
-    if (code.length > 1900) {
-        const parts = code.match(/(.|[\r\n]){1,1900}/g);
-        for (let i = 0; i < parts.length; i++) await interaction.followUp({ content: `\`\`\`json\n${parts[i]}\n\`\`\``, ephemeral: true });
-        await interaction.reply({ content: '✅ Embed code sent above!', ephemeral: true });
-    } else {
-        await interaction.reply({ content: `\`\`\`json\n${code}\n\`\`\``, ephemeral: true });
+// ===================== CONTAINER =====================
+function buildContainer(code, vars) {
+    let blocks = isScript(code) ? parseScript(code) : parse(code, CONTAINER_KEYS);
+    // alles vor {container} steht über der Box
+    const outside = [];
+    const start = blocks.findIndex(b => b.key === 'container');
+    if (start >= 0) {
+        for (const b of blocks.slice(0, start)) {
+            if (b.key !== 'text') throw new Error('Only `{text}` can stand above `{container}`.');
+            outside.push(new TextDisplayBuilder().setContent(fill(b.value, vars)));
+        }
+        blocks = [{ key: 'color', value: blocks[start].value }, ...blocks.slice(start + 1)];
     }
+    const box = new ContainerBuilder();
+    const text = content => new TextDisplayBuilder().setContent(content);
+    let thumbnail = null;
+    let images = [];
+    let buttons = [];
+    let count = 0;
+
+    const addText = content => {
+        count++;
+        if (!thumbnail) return box.addTextDisplayComponents(text(content));
+        box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(text(content))
+            .setThumbnailAccessory(new ThumbnailBuilder().setURL(thumbnail)));
+        thumbnail = null;
+    };
+    // aufeinanderfolgende Bilder und Buttons werden gruppiert
+    const flush = (keep) => {
+        if (keep !== 'image' && images.length) {
+            box.addMediaGalleryComponents(new MediaGalleryBuilder()
+                .addItems(images.slice(0, 10).map(link => new MediaGalleryItemBuilder().setURL(link))));
+            images = [];
+            count++;
+        }
+        if (keep !== 'button' && buttons.length) {
+            box.addActionRowComponents(buttonRows(buttons));
+            buttons = [];
+            count++;
+        }
+    };
+
+    for (const block of blocks) {
+        const { key } = block;
+        const value = fill(block.value, vars);
+        flush(key);
+        if (key === 'separator') {
+            box.addSeparatorComponents(new SeparatorBuilder());
+            count++;
+        }
+        if (!value) continue;
+        if (key === 'color') box.setAccentColor(color(value));
+        if (key === 'title') addText(`## ${value}`);
+        if (key === 'text') addText(value);
+        if (key === 'footer') addText(`-# ${value}`);
+        if (key === 'thumbnail') thumbnail = url(value);
+        if (key === 'image') images.push(url(value));
+        if (key === 'button') buttons.push(linkButton(value));
+    }
+    flush();
+    if (thumbnail) throw new Error('Put `thumbnail:` **above** a `title:` or `text:`.');
+    if (!count) throw new Error('The container is empty.');
+    return { components: [...outside, box], flags: MessageFlags.IsComponentsV2 };
 }
 
-async function showEmbedPreview(interaction, sessionId) {
-    await interaction.reply({ embeds: [createEmbedFromData(embedSessions.get(sessionId))], ephemeral: true });
-}
-
-async function sendEmbed(interaction, sessionId, message) {
-    await message.channel.send({ embeds: [createEmbedFromData(embedSessions.get(sessionId))] });
-    embedSessions.delete(sessionId);
-    await interaction.update({ content: '✅ Embed has been sent!', components: [], flags: MessageFlags.IsComponentsV2 });
-}
-
-module.exports = {
-    embedCreate,
-    embedSessions,
-    createEmbedFromData,
-    getEmbedCode
+// ===================== HELP =====================
+const EXAMPLES = {
+    ce: `{components}$v{text: {user.mention}}$v{container: #64cad3}$v{section: -# {user.display_name}
+### Welcome to {guild.name}!
+Hey {user.mention}, you are our **{user.join_position_suffix}** member.
+Read the rules and have fun!}$v{accessory: thumbnail && {user.avatar}}$v{separator}$v{text: -# {guild.name} • {guild.count} members}$v{end}`,
+    embed: `{embed}$v{color: #64cad3}$v{title: Welcome to {guild.name}!}$v{description: Hey {user.mention}, you are our **{user.join_position_suffix}** member.}$v{thumbnail: {user.avatar}}$v{field: Rules && Read them && inline}$v{footer: {guild.count} members}$v{timestamp}$v{end}`
 };
+
+function help(message, name) {
+    const prefix = message.client.prefixes.get(message.guild.id) || '!';
+    const blocks = name === 'ce'
+        ? '`text` `container` `section` `accessory` `separator` `image` `button: label && url` `footer` `end`'
+        : '`color` `author` `title` `url` `description` `field` `thumbnail` `image` `footer` `timestamp` `button` `end`';
+    const variables = '`{user}` `{user.mention}` `{user.display_name}` `{user.avatar}` `{user.id}` `{user.join_position}` `{user.join_position_suffix}` `{guild.name}` `{guild.count}` `{guild.icon}` `{guild.id}`';
+    const box = new ContainerBuilder().setAccentColor(0x5865F2).addTextDisplayComponents(new TextDisplayBuilder()
+        .setContent(`## ${name === 'ce' ? 'Container' : 'Embed'} Builder\n\`\`\`\n${prefix}${name} ${EXAMPLES[name]}\n\`\`\`\n**Blocks** (joined with \`$v\`): ${blocks}\n**Variables:** ${variables}\n-# Add #channel after ${prefix}${name} to send it there.`));
+    return message.reply({ components: [box], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+}
+
+// ===================== COMMANDS =====================
+const error = (message, content) => message.reply({ content: `❌ ${content}`, allowedMentions: { parse: [] } });
+
+function builder(name, build, aliases) {
+    return {
+        aliases, permissions: 'ManageMessages', category: 'Server',
+        description: `Create ${name === 'ce' ? 'containers' : 'embeds'}: ${name} help`,
+        async execute(message) {
+            // Zeilenumbrüche bleiben erhalten
+            let code = message.content.replace(/^\S+\s*/, '');
+            let channel = message.channel;
+            const mention = code.match(/^<#(\d+)>\s*/);
+            if (mention) {
+                channel = message.guild.channels.cache.get(mention[1]);
+                code = code.slice(mention[0].length);
+            }
+            code = code.replace(/^```(?:json)?\n?|\n?```$/g, '').trim();
+            if (!code || code.toLowerCase() === 'help') return help(message, name);
+
+            const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages];
+            if (!channel?.isTextBased() || !channel.permissionsFor(message.member).has(needed)) {
+                return error(message, 'You cannot send messages there.');
+            }
+            try {
+                const payload = build(code, await variables(message));
+                // {user.mention} darf nur dich selbst pingen
+                await channel.send({ ...payload, allowedMentions: { users: [message.author.id] } });
+            } catch (e) {
+                return error(message, `${e.message.slice(0, 500)}\nUse \`${name} help\` to see the format.`);
+            }
+            return message.react('✅').catch(() => {});
+        }
+    };
+}
+
+const subCommands = {
+    embed: builder('embed', buildEmbed, ['eb', 'embedbuilder']),
+    ce: builder('ce', buildContainer, ['container'])
+};
+
+// ===================== WELCOME MIT SCRIPT =====================
+const BUILDERS = { ce: buildContainer, embed: buildEmbed };
+
+async function db(query) {
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    return data;
+}
+
+const getScripts = (supabase, guildId) =>
+    db(supabase.from('welcome_scripts').select('*').eq('guild_id', guildId));
+const deleteScript = (supabase, guildId, channelId) =>
+    db(supabase.from('welcome_scripts').delete().eq('guild_id', guildId).eq('channel_id', channelId).select());
+
+async function sendWelcome(row, member) {
+    const channel = member.guild.channels.cache.get(row.channel_id);
+    if (!channel) return false;
+    const vars = await variables({ guild: member.guild, author: member.user, member });
+    const payload = BUILDERS[row.type](row.script, vars);
+    await channel.send({ ...payload, allowedMentions: { users: [member.id] } });
+    return true;
+}
+
+async function addScript(message, supabase, channelId, type, code) {
+    const channel = message.guild.channels.cache.get(channelId);
+    if (!channel?.isTextBased()) return error(message, 'Channel not found.');
+    const script = code.replace(/^```(?:json)?\n?|\n?```$/g, '').trim();
+    try {
+        BUILDERS[type](script, await variables(message)); // vor dem Speichern prüfen
+    } catch (e) {
+        return error(message, `${e.message.slice(0, 500)}\nUse \`${type} help\` to see the format.`);
+    }
+    await deleteScript(supabase, message.guild.id, channelId);
+    await db(supabase.from('welcome_scripts').insert({ guild_id: message.guild.id, channel_id: channelId, type, script }));
+    // sonst käme zusätzlich die alte Begrüßung
+    await db(supabase.from('welcome_messages').delete().eq('guild_id', message.guild.id).eq('channel_id', channelId));
+    return message.reply({ content: `✅ Welcome script saved for ${channel}. Try \`welcome test\`.`, allowedMentions: { parse: [] } });
+}
+
+// erweitert die welcome-Befehle aus server.js
+function extendWelcome(client) {
+    const original = {
+        add: client.commands.get('welcome-add'),
+        remove: client.commands.get('welcome-remove'),
+        main: client.commands.get('welcome')
+    };
+    if (!original.add || !original.remove || !original.main) return console.warn('⚠️ Welcome-Befehle nicht gefunden');
+
+    const add = async (message, args, context) => {
+        const match = message.content.match(/^\S+(?:\s+add)?\s+<#(\d+)>\s+(ce|embed)(?=\s)\s*([\s\S]+)$/i);
+        if (match) return addScript(message, context.supabase, match[1], match[2].toLowerCase(), match[3]);
+        // normale Textbegrüßung ersetzt ein Script
+        const channel = message.mentions.channels.first();
+        if (channel) await deleteScript(context.supabase, message.guild.id, channel.id);
+        return original.add.execute(message, args, context);
+    };
+    const remove = async (message, args, context) => {
+        const channel = message.mentions.channels.first();
+        const removed = channel ? await deleteScript(context.supabase, message.guild.id, channel.id) : [];
+        if (removed.length) return message.reply({ content: `✅ Welcome script removed from ${channel}.`, allowedMentions: { parse: [] } });
+        return original.remove.execute(message, args, context);
+    };
+    const main = async (message, args, context) => {
+        const action = args[0]?.toLowerCase();
+        if (action === 'add' || action === 'remove') {
+            message.content = message.content.replace(/^(\S+)\s+(add|remove)/i, '$1-$2');
+            return (action === 'add' ? add : remove)(message, args.slice(1), context);
+        }
+        if (action === 'test') {
+            const scripts = await getScripts(context.supabase, message.guild.id);
+            for (const row of scripts) {
+                await sendWelcome(row, message.member).catch(e => error(message, e.message.slice(0, 500)));
+            }
+            const normal = await db(context.supabase.from('welcome_messages').select('channel_id').eq('guild_id', message.guild.id));
+            if (scripts.length && !normal.length) return message.react('✅').catch(() => {});
+        }
+        return original.main.execute(message, args, context);
+    };
+
+    for (const [command, execute] of [[original.add, add], [original.remove, remove], [original.main, main]]) {
+        const wrapped = { ...command, execute };
+        for (const [key, value] of client.commands) if (value === command) client.commands.set(key, wrapped);
+    }
+}
+
+// server.js hat noch ein altes "embed": nach dem Laden ersetzen
+function init(client, supabase) {
+    client.on(Events.GuildMemberAdd, async member => {
+        try {
+            for (const row of await getScripts(supabase, member.guild.id)) await sendWelcome(row, member);
+        } catch (e) {
+            console.error('Welcome script:', e.message);
+        }
+    });
+    // index.js trennt nur an Leerzeichen: ",ce" mit direktem Zeilenumbruch hier abfangen
+    client.on(Events.MessageCreate, async message => {
+        if (message.author.bot || !message.guild) return;
+        const prefix = client.prefixes.get(message.guild.id) || (await new Promise(r => setTimeout(r, 1500)),
+            client.prefixes.get(message.guild.id) || '!');
+        if (!message.content.startsWith(prefix)) return;
+        const first = message.content.slice(prefix.length).trim().split(/ +/)[0];
+        if (!first.includes('\n')) return;
+        const name = first.split('\n')[0].toLowerCase();
+        const command = Object.entries(subCommands)
+            .find(([key, c]) => key === name || c.aliases.includes(name))?.[1];
+        if (!command || client.disabledCommands.get(message.guild.id)?.has(command)) return;
+        if (!message.member?.permissions.has(command.permissions)) return;
+        command.execute(message).catch(e => console.error('Embed builder:', e.message));
+    });
+    client.once(Events.ClientReady, () => {
+        extendWelcome(client);
+        for (const [name, command] of Object.entries(subCommands)) {
+            for (const key of [name, ...command.aliases]) client.commands.set(key, command);
+        }
+    });
+}
+
+// embedCreate bleibt, weil server.js es importiert
+const embedCreate = message => help(message, 'embed');
+
+module.exports = { category: 'Server', subCommands, init, embedCreate };

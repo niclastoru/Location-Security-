@@ -32,10 +32,11 @@ async function loadImage(url, w, h, radius) {
     const mask = Buffer.from(`<svg width="${w}" height="${h}"><rect width="${w}" height="${h}" rx="${radius}"/></svg>`);
     const shape = image => image.composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
     try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        const res = await fetch(url, { headers: { Accept: 'image/jpeg,image/png,image/webp' }, signal: AbortSignal.timeout(8000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await shape(sharp(Buffer.from(await res.arrayBuffer())).resize(w, h));
-    } catch {
+    } catch (error) {
+        console.warn('Profilbild:', error.message);
         return shape(sharp({ create: { width: w, height: h, channels: 4, background: '#33353c' } }));
     }
 }
@@ -67,7 +68,7 @@ async function renderProfile(p) {
     const front = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${p.posts.map(({ count }, i) => {
         if (count == null || count < 0) return '';
         const x = tileX(i) + 8, y = TILE.y + TILE.h - 40;
-        const mark = p.platform === 'Instagram'
+        const mark = ['Instagram', 'Snapchat'].includes(p.platform) // Likes, sonst Aufrufe
             ? `<path transform="translate(${x + 19} ${y + 18}) scale(0.17)" fill="#fff" d="M0 40C-75-10-50-55-20-50C-8-48 0-38 0-32C0-38 8-48 20-50C50-55 75-10 0 40Z"/>`
             : `<path fill="#fff" d="M${x + 13} ${y + 8}l13 8l-13 8z"/>`;
         return `<rect x="${x}" y="${y}" width="116" height="32" rx="10" fill="#000" fill-opacity="0.65"/>${mark}${text(x + 34, y + 22, compact(count), 17)}`;

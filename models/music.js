@@ -4,13 +4,13 @@ const {
 } = require('@discordjs/voice');
 const {
     ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder,
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, MessageFlags
 } = require('discord.js');
 const { Readable } = require('stream');
+const { findSong, openSong, getCharts, findLyrics } = require('../lib/songs');
+const { findStations, currentTitle } = require('../lib/radio');
 
 process.env.FFMPEG_PATH = require('ffmpeg-static');
-const API = 'https://api.audius.co/v1';
-const APP = 'app_name=discord-music-bot';
 const IDLE_TIMEOUT = 2 * 60 * 1000;
 const MAX_QUEUE = 100;
 
@@ -35,30 +35,15 @@ const v2 = box => ({ components: [box], flags: MessageFlags.IsComponentsV2, allo
 const reply = (message, type, title, body, extra) => message.reply(v2(card(type, title, body, extra)));
 
 const formatDuration = s => {
-    if (!s) return 'Live';
+    if (!s) return '--:--';
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     const sec = String(s % 60).padStart(2, '0');
     return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 };
 const link = song => `[${song.title.replace(/[[\]]/g, '')}](${song.url})`;
-const songInfo = song => `${link(song)}\n⏱️ ${formatDuration(song.duration)} • 👤 ${song.requestedBy}`;
-
-// ===================== SEARCH (Audius) =====================
-async function findSong(query) {
-    const res = await fetch(`${API}/tracks/search?query=${encodeURIComponent(query)}&${APP}`,
-        { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`Audius search: ${res.status}`);
-    const track = (await res.json()).data?.find(t => t.is_streamable !== false);
-    if (!track) return null;
-    return {
-        id: track.id,
-        title: `${track.user.name} - ${track.title}`,
-        url: `https://audius.co${track.permalink}`,
-        duration: track.duration,
-        thumbnail: track.artwork?.['480x480'] || null
-    };
-}
+const songInfo = song => `${link(song)}\n⏱️ ${song.live ? '🔴 Live' : formatDuration(song.duration)} • 👤 ${song.requestedBy} • ${song.source}`
+    + (song.preview ? '\n-# Preview: the full version is protected. Full hits: `!radio`' : '');
 
 // ===================== PLAYER =====================
 async function createQueue(message, voiceChannel) {
@@ -121,8 +106,8 @@ function next(guildId) {
     queue.abort?.abort();
     queue.panel?.stop();
 
-    if (queue.current && !queue.failed && queue.loop === 'song') queue.songs.unshift(queue.current);
-    else if (queue.current && !queue.failed && queue.loop === 'queue') queue.songs.push(queue.current);
+    if (queue.current && !queue.current.live && !queue.failed && queue.loop === 'song') queue.songs.unshift(queue.current);
+    else if (queue.current && !queue.current.live && !queue.failed && queue.loop === 'queue') queue.songs.push(queue.current);
 
     queue.current = queue.songs.shift() || null;
     if (!queue.current) {
@@ -140,12 +125,14 @@ async function start(guildId, queue) {
     queue.abort = abort;
 
     try {
-        const res = await fetch(`${API}/tracks/${encodeURIComponent(song.id)}/stream?${APP}`, { signal: abort.signal });
-        if (!res.ok) throw new Error(`Audius stream: ${res.status}`);
-        const stream = Readable.fromWeb(res.body);
-        stream.on('error', error => { if (!abort.signal.aborted) console.error('Stream:', error.message); });
+        const opened = await openSong(song, abort.signal);
+        if (abort.signal.aborted) return;
+        const input = typeof opened === 'string' ? opened : Readable.fromWeb(opened);
+        if (typeof input !== 'string') {
+            input.on('error', error => { if (!abort.signal.aborted) console.error('Stream:', error.message); });
+        }
 
-        const resource = createAudioResource(stream, { inputType: StreamType.Arbitrary, inlineVolume: true });
+        const resource = createAudioResource(input, { inputType: StreamType.Arbitrary, inlineVolume: true });
         resource.volume.setVolume(queue.volume);
         queue.player.play(resource);
         await sendPanel(guildId, queue);
@@ -228,38 +215,170 @@ function music(description, aliases, execute, needsQueue = true) {
     };
 }
 
+// Fehlertext oder null
+function voiceProblem(member, guild) {
+    const channel = member.voice.channel;
+    if (!channel) return 'You must be in a voice channel!';
+    if (!channel.joinable || !channel.speakable) return 'I need **Connect** and **Speak**.';
+    const active = musicQueues.get(guild.id);
+    if (active && active.voiceChannelId !== channel.id && guild.members.me.voice.channelId !== channel.id) {
+        return 'I am already playing in another channel.';
+    }
+    return null;
+}
+
+// hängt einen Song an oder startet einen Radiosender sofort; Ergebnis: { song } oder { error }
+async function enqueue(message, member, found) {
+    // während der Suche kann der Nutzer den Channel verlassen haben
+    const problem = voiceProblem(member, message.guild);
+    if (problem) return { error: problem };
+    const queue = musicQueues.get(message.guild.id) || await createQueue(message, member.voice.channel);
+    if (queue.songs.length >= MAX_QUEUE) return { error: `Queue is full (max. ${MAX_QUEUE} songs).` };
+    const song = { ...found, requestedBy: member.user.username };
+    if (song.live) queue.songs.unshift(song);
+    else queue.songs.push(song);
+    queue.textChannel = message.channel;
+    if (!queue.current) next(message.guild.id);
+    // Radio endet nie von selbst
+    else if (song.live || queue.current.live) skip(queue);
+    return { song };
+}
+
+async function addSong(message, member, query) {
+    const found = await findSong(query);
+    return found ? enqueue(message, member, found) : { error: 'No song found.' };
+}
+
+// Liste mit Auswahlmenü. items: [{ name, by, value }], pick(member, value) liefert { song } oder { error }
+async function picker(message, title, body, items, { thumbnail, max }, pick) {
+    const menu = new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('music_pick')
+        .setPlaceholder('▶️ Choose').setMinValues(1).setMaxValues(Math.min(max, items.length))
+        .addOptions(items.map((item, i) => ({
+            label: `${i + 1}. ${item.name}`.slice(0, 100), value: String(i), ...(item.by && { description: item.by.slice(0, 100) })
+        }))));
+    const sent = await reply(message, 'music', title, body, { thumbnail, buttons: menu });
+    const collector = sent.createMessageComponentCollector({ time: 5 * 60 * 1000 });
+    collector.on('end', () => { sent.edit(v2(card('music', title, body, { thumbnail }))).catch(() => {}); });
+    collector.on('collect', async interaction => {
+        try {
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            const problem = voiceProblem(interaction.member, message.guild);
+            if (problem) return await interaction.editReply(`❌ ${problem}`);
+            const lines = [];
+            for (const value of interaction.values) {
+                const item = items[Number(value)];
+                const { song, error } = await pick(interaction.member, item.value);
+                lines.push(song ? `✅ ${song.title}${song.preview ? ' (preview)' : ''}` : `❌ ${item.name}: ${error}`);
+                await interaction.editReply({ content: lines.join('\n').slice(0, 2000), allowedMentions: { parse: [] } });
+            }
+        } catch (error) {
+            console.error('Music menu:', error);
+            await interaction.editReply('❌ Could not play this.').catch(() => {});
+        }
+    });
+}
+const listed = items => items.map((item, i) => `\`${i + 1}.\` **${item.name.replace(/[*`]/g, '')}**${item.by ? ` • ${item.by}` : ''}`).join('\n');
+
+// Meldung statt Absturz, wenn ein Dienst nicht antwortet
+const online = run => async (message, ...rest) => {
+    try {
+        return await run(message, ...rest);
+    } catch (error) {
+        console.error('Music:', error.message);
+        return reply(message, 'error', '❌ Not Available', 'This service is not answering right now. Try again later.');
+    }
+};
+
+const trending = online(async message => {
+    const charts = await getCharts(10);
+    if (!charts.length) return reply(message, 'error', '❌ Charts', 'The charts are not available right now.');
+    const items = charts.map(c => ({ name: c.track, by: c.artist, value: c }));
+    return picker(message, '🔥 Trending', `${listed(items)}\n-# Charts by Deezer`, items,
+        { thumbnail: charts[0].thumbnail, max: 10 }, (member, wanted) => addSong(message, member, wanted));
+});
+
+const radio = online(async (message, args) => {
+    const query = args.join(' ').slice(0, 100);
+    const problem = voiceProblem(message.member, message.guild);
+    if (problem) return reply(message, 'error', '❌ Voice', problem);
+    const stations = (await findStations(query)).slice(0, 10);
+    if (!stations.length) return reply(message, 'error', '❌ Radio', 'No station found.');
+    if (query) {
+        const { song, error } = await enqueue(message, message.member, stations[0]);
+        return song ? reply(message, 'success', '📻 Radio', songInfo(song), { thumbnail: song.thumbnail })
+            : reply(message, 'error', '❌ Radio', error);
+    }
+    const items = stations.map(s => ({ name: s.title, value: s }));
+    return picker(message, '📻 Radio', `${listed(items)}\n-# More: \`!radio <name or genre>\``, items,
+        { max: 1 }, (member, station) => enqueue(message, member, station));
+});
+
+// an Zeilenenden teilen, Discord erlaubt höchstens 4000 Zeichen pro Nachricht
+function pages(text, size = 3500) {
+    const result = [''];
+    for (const line of text.split('\n')) {
+        if (result.at(-1).length + line.length + 1 > size) result.push('');
+        result[result.length - 1] += `${line.slice(0, size - 1)}\n`;
+    }
+    return result;
+}
+
+const lyrics = online(async (message, args, queue) => {
+    let wanted = args.join(' ').slice(0, 200);
+    const current = wanted ? null : queue?.current;
+    if (!wanted && !current) return reply(message, 'error', '❌ Lyrics', 'Nothing is playing. Use `!lyrics <song>`');
+    await message.channel.sendTyping().catch(() => {});
+    if (current?.live) {
+        wanted = await currentTitle(current.stream);
+        if (!wanted) return reply(message, 'error', '❌ Lyrics', 'This station does not tell me the song. Use `!lyrics <song>`');
+    }
+    const found = await findLyrics(wanted || current);
+    if (!found) {
+        return reply(message, 'error', '❌ Lyrics', `No lyrics found for **${(wanted || current.title).replace(/[*`]/g, '').slice(0, 200)}**.`);
+    }
+
+    const parts = pages(found.text.replace(/([\\`_~|])/g, '\\$1')).slice(0, 3);
+    for (const [i, part] of parts.entries()) {
+        const last = i === parts.length - 1 ? '\n-# Lyrics by LRCLIB' : '';
+        const box = v2(card('music', i ? '📜 …' : `📜 ${found.title.slice(0, 200)}`, part + last,
+            i || !current?.thumbnail ? {} : { thumbnail: current.thumbnail }));
+        await (i ? message.channel.send(box) : message.reply(box));
+    }
+});
+
 const subCommands = {
-    play: music('Play a song from Audius', ['p', 'add'], async (message, args) => {
-        const voiceChannel = message.member.voice.channel;
-        const query = args.join(' ');
-        if (!voiceChannel) return reply(message, 'error', '❌ No VC', 'You must be in a voice channel!');
-        if (!query) return reply(message, 'error', '❌ No Song', '`!play <song or artist>`');
-        if (!voiceChannel.joinable || !voiceChannel.speakable) {
-            return reply(message, 'error', '❌ Missing Permissions', 'I need **Connect** and **Speak**.');
-        }
-        const active = musicQueues.get(message.guild.id);
-        if (active && active.voiceChannelId !== voiceChannel.id && message.guild.members.me.voice.channelId !== voiceChannel.id) {
-            return reply(message, 'error', '❌ Busy', 'I am already playing in another channel.');
-        }
+    play: music('Play a song or an attached audio file', ['p', 'add'], async (message, args) => {
+        const query = args.join(' ').slice(0, 200);
+        const problem = voiceProblem(message.member, message.guild);
+        if (problem) return reply(message, 'error', '❌ Voice', problem);
+        const file = message.attachments.first();
+        if (!query && !file) return reply(message, 'error', '❌ No Song', '`!play <song or artist>` or attach an audio file');
+        if (file && !file.contentType?.startsWith('audio/')) return reply(message, 'error', '❌ No Audio', 'Please attach an audio file, e.g. MP3.');
+        if (/^https?:\/\//i.test(query)) return reply(message, 'error', '❌ No Links', 'Please use the name: `!play <song or artist>`');
 
         const loading = await reply(message, 'info', '🔍 Searching', 'One moment…');
         const edit = (type, title, body, extra) => loading.edit(v2(card(type, title, body, extra)));
         try {
-            const found = await findSong(query);
-            if (!found) return edit('error', '❌ Not Found', 'No song found.');
-
-            const queue = musicQueues.get(message.guild.id) || await createQueue(message, voiceChannel);
-            if (queue.songs.length >= MAX_QUEUE) return edit('error', '❌ Queue Full', `Max. ${MAX_QUEUE} songs.`);
-            const song = { ...found, requestedBy: message.author.username };
-            queue.songs.push(song);
-            queue.textChannel = message.channel;
-            await edit('success', '📋 Added', songInfo(song), { thumbnail: song.thumbnail });
-            if (!queue.current) next(message.guild.id);
+            const title = file?.name.replace(/\.\w+$/, '').replace(/_/g, ' ');
+            const { song, error } = await (file
+                ? enqueue(message, message.member, {
+                    source: 'File', id: file.id, stream: file.url, url: message.url, title, artist: '', track: title,
+                    duration: Math.round(file.duration || 0), thumbnail: null
+                })
+                : addSong(message, message.member, query));
+            return await (song ? edit('success', '📋 Added', songInfo(song), { thumbnail: song.thumbnail })
+                : edit('error', '❌ Not Added', error));
         } catch (error) {
             console.error('Play error:', error);
             await edit('error', '❌ Error', 'Could not play this song. Check the console.');
         }
     }, false),
+
+    trending: music('Show and play the current charts', ['charts', 'trends', 'hits'], trending, false),
+
+    radio: music('Play a live radio station', ['station', 'fm'], radio, false),
+
+    lyrics: music('Lyrics of the current song or: lyrics <song>', ['ly', 'songtext'], lyrics, false),
 
     skip: music('Skip the current song', ['s', 'next'], (message, args, queue) => {
         skip(queue);
@@ -332,7 +451,7 @@ const subCommands = {
 
     musichelp: music('Show music commands', ['music', 'mhelp'], message =>
         reply(message, 'info', '🎵 Music Commands',
-            '`!play` `!pause` `!resume` `!skip` `!stop` `!volume`\n`!queue` `!nowplaying` `!shuffle` `!remove` `!clearqueue` `!loop`'), false)
+            '`!play` `!trending` `!radio` `!lyrics`\n`!pause` `!resume` `!skip` `!stop` `!volume`\n`!queue` `!nowplaying` `!shuffle` `!remove` `!clearqueue` `!loop`'), false)
 };
 
 module.exports = { category: 'Music', subCommands, musicQueues };

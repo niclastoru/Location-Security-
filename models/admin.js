@@ -64,8 +64,6 @@ async function isBotOwner(message) {
     return owner?.members ? owner.members.has(message.author.id) : owner?.id === message.author.id;
 }
 
-const isGuildOwner = message => message.author.id === message.guild.ownerId;
-
 function getChannel(message, arg) {
     const id = arg?.match(/^<#(\d+)>$/)?.[1];
     return id ? message.guild.channels.cache.get(id) : null;
@@ -196,26 +194,6 @@ const subCommands = {
         })));
         return reply(message, 'success', 'Announcement Sent', `Sent in ${channel}!`);
     }, ['say']),
-
-    antinuke: admin('Anti-Nuke settings', async (message, args, { supabase }) => {
-        const action = args[0]?.toLowerCase();
-        const on = ['on', 'enable'].includes(action);
-        const off = ['off', 'disable'].includes(action);
-
-        if (on || off) {
-            if (!isGuildOwner(message)) return reply(message, 'error', 'Owner only', 'Only the server owner can change this.');
-            const row = { guild_id: message.guild.id, enabled: on };
-            const punish = args[1]?.toLowerCase();
-            if (on) row.punish_action = ['ban', 'kick', 'timeout'].includes(punish) ? punish : 'ban';
-            await saveRow(supabase, 'antinuke', ['guild_id'], row);
-            return reply(message, 'success', `Antinuke ${on ? 'Enabled' : 'Disabled'}`,
-                on ? `Punishment: **${row.punish_action}**` : 'Protection is off.');
-        }
-        const data = await db(supabase.from('antinuke').select('enabled, punish_action')
-            .eq('guild_id', message.guild.id).maybeSingle());
-        return reply(message, 'info', 'Antinuke Status',
-            `Status: ${data?.enabled ? '🟢 ACTIVE' : '🔴 INACTIVE'}\nPunishment: **${data?.punish_action || 'ban'}**\n\n\`!antinuke on [ban/kick/timeout]\`\n\`!antinuke off\``);
-    }, ['an']),
 
     antiraid: admin('Anti-Raid settings', async (message, args, { supabase }) => {
         const action = args[0]?.toLowerCase();

@@ -55,6 +55,15 @@ grant execute on function change_coins(text, text, bigint) to service_role;
 grant execute on function pay_coins(text, text, text, bigint) to service_role;
 grant execute on function claim_coins(text, text, text, bigint, int) to service_role;
 
--- Fallnummern, auch für bereits vorhandene Einträge
+-- Moderations-Fälle. Gibt es die Tabelle schon, werden nur fehlende Spalten ergänzt.
+create table if not exists mod_logs (
+    guild_id text not null,
+    moderator_id text not null,
+    target_id text,
+    action text not null,
+    reason text,
+    extra_data jsonb
+);
 alter table mod_logs add column if not exists case_id bigint generated always as identity;
 alter table mod_logs add column if not exists created_at timestamptz default now();
+alter table mod_logs enable row level security;

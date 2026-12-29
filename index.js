@@ -24,6 +24,7 @@ const { trackMessage, trackVoiceStart, trackVoiceEnd } = require('./models/stats
 const { handleStarReaction, handleMessageDelete } = require('./models/starboard');
 const { handleCountingMessage } = require('./models/counting');
 const { handleGameButtons } = require('./models/games');
+const { noteCommand } = require('./models/antinuke');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY, {
     realtime: { transport: ws }
@@ -245,6 +246,7 @@ on('messageCreate', async message => {
     }
 
     try {
+        noteCommand(message, command, args);
         await command.execute(message, args, { client, supabase });
     } catch (error) {
         console.error(`Fehler bei ${commandName}:`, error);

@@ -1,7 +1,7 @@
 -- Prüft nur, ändert nichts: Welche Tabellen des Bots fehlen, und welche sind ungeschützt (RLS aus)?
 select t.name as tabelle, case when p.tablename is null then 'FEHLT' else 'UNGESCHÜTZT' end as problem
 from unnest(array[
-'afk_users', 'antinuke', 'antinuke_settings', 'antinuke_trusted', 'antiraid', 'autoresponder', 'autorole', 
+'afk_users', 'antinuke', 'antinuke_config', 'antinuke_settings', 'antinuke_trusted', 'antiraid', 'autoresponder', 'autorole', 
 'blacklist', 'booster_roles', 'booster_settings', 'booster_shares', 'channel_names', 'counting_channels', 
 'counting_settings', 'counting_stats', 'custom_prefixes', 'derank_history', 'disabled_commands', 'economy', 
 'giveaways', 'guild_whitelist', 'hard_bans', 'jail_settings', 'level_roles', 'leveling_settings', 

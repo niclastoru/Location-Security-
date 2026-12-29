@@ -29,11 +29,8 @@ const reply = (message, type, title, body, thumbnail) => message.reply(v2(ui(mes
 const usage = (message, text) => reply(message, 'error', 'Invalid Usage', `\`${text}\``);
 
 // ===================== HELPER =====================
-async function db(query) {
-    const { data, error } = await query;
-    if (error) throw new Error(error.message);
-    return data;
-}
+const { db, saveRow } = require('../lib/db');
+const { outranks } = require('../lib/permissions');
 
 async function logModAction(supabase, message, targetId, action, reason = 'N/A', extra = {}) {
     const { error } = await supabase.from('mod_logs').insert({
@@ -50,12 +47,6 @@ async function getMember(message, arg) {
     return id ? message.guild.members.fetch(id).catch(() => null) : null;
 }
 
-// Moderator muss höher stehen als das Ziel
-const outranks = (message, target) =>
-    message.author.id === message.guild.ownerId ||
-    (target.id !== message.guild.ownerId &&
-        message.member.roles.highest.comparePositionTo(target.roles.highest) > 0);
-
 // Gibt das Ziel zurück oder antwortet mit dem Fehler
 async function getTarget(message, arg, help) {
     const target = await getMember(message, arg);
@@ -67,7 +58,13 @@ async function getTarget(message, arg, help) {
     return target;
 }
 
-const findJail = guild => guild.roles.cache.find(r => r.name.toLowerCase() === 'jail');
+const getJailSettings = (supabase, guildId) =>
+    db(supabase.from('jail_settings').select('*').eq('guild_id', guildId).maybeSingle());
+// eingestellte Rolle (!jail-settings role), sonst eine Rolle namens "Jail"
+const findJail = (guild, settings) => guild.roles.cache.get(settings?.jail_role) ||
+    guild.roles.cache.find(r => r.name.toLowerCase() === 'jail');
+const jailLog = (message, settings, title, body) =>
+    message.guild.channels.cache.get(settings?.jail_channel)?.send(v2(ui(message, 'info', title, body))).catch(() => {});
 const reasonFrom = (args, start = 1) => args.slice(start).join(' ').slice(0, 400) || 'No reason provided';
 const mod = (permissions, description, execute, aliases = []) =>
     ({ aliases, permissions, description, category: 'Moderation', execute });
@@ -171,7 +168,7 @@ const subCommands = {
 
     historychannel: mod('ManageChannels', 'Set the warning log channel', async (message, args, { supabase }) => {
         const channel = message.mentions.channels.first() || message.channel;
-        await db(supabase.from('settings').upsert({ guild_id: message.guild.id, history_channel: channel.id }));
+        await saveRow(supabase, 'settings', ['guild_id'], { guild_id: message.guild.id, history_channel: channel.id });
         await logModAction(supabase, message, null, 'historychannel_set', 'N/A', { channel_id: channel.id });
         return reply(message, 'success', 'History Channel Set', `${channel}`);
     }),
@@ -233,7 +230,8 @@ const subCommands = {
     jail: mod('ManageRoles', 'Jail a user', async (message, args, { supabase }) => {
         const target = await getTarget(message, args[0], '!jail @User [Reason]');
         if (!target) return;
-        const role = findJail(message.guild) ||
+        const settings = await getJailSettings(supabase, message.guild.id);
+        const role = findJail(message.guild, settings) ||
             await message.guild.roles.create({ name: 'Jail', color: 0x808080, reason: 'Jail command' });
         if (!role.editable) return reply(message, 'error', 'Cannot Jail', 'The Jail role is above my highest role.');
 
@@ -247,28 +245,31 @@ const subCommands = {
         const reason = reasonFrom(args);
         await target.roles.add(role, reason);
         await logModAction(supabase, message, target.id, 'jail', reason, { target_tag: target.user.tag });
+        const values = { user: target.user.username, server: message.guild.name, reason };
+        const text = (settings?.jail_message || 'You are in jail!').replace(/\{(user|server|reason)\}/g, (all, key) => values[key]);
+        await target.send({ content: text.slice(0, 2000), allowedMentions: { parse: [] } }).catch(() => {}); // DMs können zu sein
+        await jailLog(message, settings, 'User Jailed', `${target} (${target.user.tag})\n**Reason:** ${reason}`);
         return reply(message, 'success', 'User Jailed', `**${target.user.tag}**\n**Reason:** ${reason}`);
     }),
 
     unjail: mod('ManageRoles', 'Release from jail', async (message, args, { supabase }) => {
         const target = await getTarget(message, args[0], '!unjail @User');
         if (!target) return;
-        const role = findJail(message.guild);
+        const settings = await getJailSettings(supabase, message.guild.id);
+        const role = findJail(message.guild, settings);
         if (!role || !target.roles.cache.has(role.id)) return reply(message, 'info', 'Not Jailed', `${target} is not in jail.`);
         await target.roles.remove(role);
         await logModAction(supabase, message, target.id, 'unjail');
+        await jailLog(message, settings, 'User Released', `${target} (${target.user.tag})`);
         return reply(message, 'success', 'User Released', `**${target.user.tag}**`);
     }),
 
-    'jail-list': mod('ManageRoles', 'Show jailed users', async (message) => {
+    'jail-list': mod('ManageRoles', 'Show jailed users', async (message, args, { supabase }) => {
         await message.guild.members.fetch();
-        const members = findJail(message.guild)?.members;
+        const members = findJail(message.guild, await getJailSettings(supabase, message.guild.id))?.members;
         return reply(message, 'info', `Users in Jail (${members?.size || 0})`,
             members?.map(m => `• ${m.user.tag} (\`${m.id}\`)`).join('\n') || 'No users in jail.');
     }),
-
-    'jail-settings': mod('ManageRoles', 'Show jail info', message =>
-        reply(message, 'info', 'Jail Settings', 'The Jail role is created on the first `!jail` and blocks writing, reacting and speaking.\n-# Other roles with explicit channel permissions can override this.')),
 
     drag: mod('MoveMembers', 'Drag a user to your VC', async (message, args, { supabase }) => {
         const target = await getTarget(message, args[0], '!drag @User');
@@ -314,4 +315,4 @@ const subCommands = {
     })
 };
 
-module.exports = { category: 'Moderation', subCommands };
+module.exports = { category: 'Moderation', subCommands, findJail, getJailSettings };

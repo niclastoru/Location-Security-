@@ -334,9 +334,9 @@ const subCommands = {
             .eq('guild_id', message.guild.id).eq('ended', false).order('end_time'));
         const list = data.map(g => `🎁 **${g.prize}** • <#${g.channel_id}> • ${g.entries?.length || 0} entries • <t:${Math.floor(new Date(g.end_time) / 1000)}:R> • \`${g.message_id}\``);
         return info(message, list.join('\n').slice(0, 2000) || 'No active giveaways.');
-    }, undefined),
+    }, null),
 
-    getid: command('Show your Discord ID', ['id'], message => info(message, `\`${message.author.id}\``), undefined)
+    getid: command('Show your Discord ID', ['id'], message => info(message, `\`${message.author.id}\``), null)
 };
 
 module.exports = { category: 'Giveaway', subCommands, init, handleGiveawayReaction, renderCard };

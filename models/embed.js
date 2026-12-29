@@ -354,7 +354,6 @@ function extendWelcome(client) {
     }
 }
 
-// server.js hat noch ein altes "embed": nach dem Laden ersetzen
 function init(client, supabase) {
     client.on(Events.GuildMemberAdd, async member => {
         try {
@@ -365,7 +364,7 @@ function init(client, supabase) {
     });
     // index.js trennt nur an Leerzeichen: ",ce" mit direktem Zeilenumbruch hier abfangen
     client.on(Events.MessageCreate, async message => {
-        if (message.author.bot || !message.guild) return;
+        if (message.author.bot || !message.guild || client.blacklist.has(message.author.id)) return;
         const prefix = client.prefixes.get(message.guild.id) || (await new Promise(r => setTimeout(r, 1500)),
             client.prefixes.get(message.guild.id) || '!');
         if (!message.content.startsWith(prefix)) return;
@@ -380,13 +379,7 @@ function init(client, supabase) {
     });
     client.once(Events.ClientReady, () => {
         extendWelcome(client);
-        for (const [name, command] of Object.entries(subCommands)) {
-            for (const key of [name, ...command.aliases]) client.commands.set(key, command);
-        }
     });
 }
 
-// embedCreate bleibt, weil server.js es importiert
-const embedCreate = message => help(message, 'embed');
-
-module.exports = { category: 'Server', subCommands, init, embedCreate };
+module.exports = { category: 'Server', subCommands, init };

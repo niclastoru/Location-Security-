@@ -1,11 +1,12 @@
-const { EmbedBuilder, PermissionsBitField } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
+const { canManageRole } = require('../lib/permissions');
 
 // Helper: Build embed
 async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fields = []) {
     const embed = new EmbedBuilder()
         .setColor(type === 'success' ? 0x57F287 : type === 'error' ? 0xED4245 : type === 'warn' ? 0xFEE75C : 0x5865F2)
         .setAuthor({ name: client.user?.username || 'Bot', iconURL: client.user?.displayAvatarURL() })
-        .setTitle(type === 'success' ? '✅ ' : type === 'error' ? '❌ ' : type === 'warn' ? '⚠️ ' : 'ℹ️ ')
+        .setTitle((type === 'success' ? '✅ ' : type === 'error' ? '❌ ' : type === 'warn' ? '⚠️ ' : 'ℹ️ ') + titleKey)
         .setDescription(descKey)
         .setTimestamp();
     
@@ -48,7 +49,7 @@ module.exports = {
         
         // ========== ROLE CREATE ==========
         rolecreate: {
-            aliases: ['createrole', 'addrole', 'rc'],
+            aliases: ['createrole', 'addrole'],
             permissions: 'ManageRoles',
             description: 'Creates a new role',
             category: 'Moderation',
@@ -200,10 +201,10 @@ module.exports = {
                 }
                 
                 // Check permissions
-                if (!role.editable) {
+                if (!canManageRole(message, role)) {
                     const embed = await buildEmbed(
                         client, message.guild.id, message.author.id, 'error',
-                        'Cannot Edit', `I cannot edit the role **${role.name}**! Make sure my role is higher than this role.`
+                        'Cannot Edit', `I cannot edit the role **${role.name}**! It must be below both your highest role and mine.`
                     );
                     return message.reply({ embeds: [embed] });
                 }
@@ -213,7 +214,7 @@ module.exports = {
                 // Check if removing icon
                 if (emojiInput.toLowerCase() === 'remove' || emojiInput.toLowerCase() === 'delete' || emojiInput.toLowerCase() === 'none') {
                     try {
-                        await role.setIcon(null);
+                        await role.edit({ icon: null, unicodeEmoji: null });
                         const embed = await buildEmbed(
                             client, message.guild.id, message.author.id, 'success',
                             'Role Icon Removed', `Removed icon from role ${role}`
@@ -231,7 +232,6 @@ module.exports = {
                 // Check if input is a custom emoji or standard emoji
                 let emojiId = null;
                 let emojiName = null;
-                let animated = false;
                 
                 // Custom emoji format: <:name:123456789> or <a:name:123456789> (animated)
                 const customEmojiRegex = /<a?:(\w+):(\d+)>/;
@@ -239,31 +239,17 @@ module.exports = {
                 
                 if (match) {
                     // Custom emoji
-                    emojiName = match[1];
                     emojiId = match[2];
-                    animated = emojiInput.startsWith('<a:');
-                    
-                    // Check if bot has the emoji (optional)
-                    const emoji = message.guild.emojis.cache.get(emojiId);
-                    if (!emoji) {
-                        const embed = await buildEmbed(
-                            client, message.guild.id, message.author.id, 'warn',
-                            'Emoji Not Found', `Could not find that emoji in this server.\nUsing it anyway...`
-                        );
-                        await message.reply({ embeds: [embed] });
-                    }
                 } else {
                     // Standard Unicode emoji
                     emojiName = emojiInput;
                 }
                 
-                // Role icon is only available for boosted servers (Level 2+)
-                const guildLevel = message.guild.premiumTier;
-                
-                if (guildLevel < 2 && emojiId) {
+                // Rollen-Icons (auch normale Emojis) brauchen Boost-Level 2
+                if (!message.guild.features.includes('ROLE_ICONS')) {
                     const embed = await buildEmbed(
                         client, message.guild.id, message.author.id, 'warn',
-                        'Boost Required', `Custom role icons require **Server Boost Level 2** (7 boosts).\nYour server is Level ${guildLevel}.\n\nYou can use standard Unicode emojis instead: \`!roleicon ${role.name} 🛡️\``
+                        'Boost Required', `Role icons require **Server Boost Level 2** (7 boosts).\nYour server is Level ${message.guild.premiumTier}.`
                     );
                     return message.reply({ embeds: [embed] });
                 }
@@ -272,10 +258,9 @@ module.exports = {
                     // Set the role icon
                     if (emojiId) {
                         // Custom emoji
-                        await role.setIcon(emojiId);
+                        await role.edit({ icon: `https://cdn.discordapp.com/emojis/${emojiId}.png`, unicodeEmoji: null });
                     } else {
-                        // Unicode emoji - role.icon uses unicode directly
-                        await role.setIcon(emojiName);
+                        await role.edit({ icon: null, unicodeEmoji: emojiName });
                     }
                     
                     const embed = await buildEmbed(
@@ -336,10 +321,10 @@ module.exports = {
                     return message.reply({ embeds: [embed] });
                 }
                 
-                if (!role.editable) {
+                if (!canManageRole(message, role)) {
                     const embed = await buildEmbed(
                         client, message.guild.id, message.author.id, 'error',
-                        'Cannot Delete', `I cannot delete the role **${role.name}**! Make sure my role is higher than this role.`
+                        'Cannot Delete', `I cannot delete the role **${role.name}**! It must be below both your highest role and mine.`
                     );
                     return message.reply({ embeds: [embed] });
                 }
@@ -380,9 +365,11 @@ module.exports = {
                         await confirmMsg.edit({ embeds: [cancelEmbed] });
                     }
                 } catch (error) {
+                    // awaitMessages liefert bei Ablauf eine Collection, alles andere ist ein echter Fehler
+                    const timedOut = !(error instanceof Error);
                     const timeoutEmbed = await buildEmbed(
-                        client, message.guild.id, message.author.id, 'info',
-                        'Timeout', 'Role deletion cancelled (timeout).'
+                        client, message.guild.id, message.author.id, timedOut ? 'info' : 'error',
+                        timedOut ? 'Timeout' : 'Error', timedOut ? 'Role deletion cancelled (timeout).' : `Could not delete: ${error.message}`
                     );
                     await confirmMsg.edit({ embeds: [timeoutEmbed] });
                 }
@@ -414,7 +401,7 @@ module.exports = {
                     return message.reply({ embeds: [embed] });
                 }
                 
-                if (!role.editable) {
+                if (!canManageRole(message, role)) {
                     const embed = await buildEmbed(
                         client, message.guild.id, message.author.id, 'error',
                         'Cannot Edit', `I cannot edit the role **${role.name}**!`

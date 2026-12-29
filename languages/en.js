@@ -165,7 +165,6 @@ module.exports = {
     eightball_answer: 'Answer: {answer}',
     coinflip_heads: 'Heads',
     coinflip_tails: 'Tails',
-    coinflip_result: '🪙 Result: {result}!',
     roll_result: '🎲 {user} rolled {number}! (1-{max})',
     choose_result: '🤔 I choose: **{choice}**',
     choose_options: 'From {count} options',

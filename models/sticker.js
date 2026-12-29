@@ -7,12 +7,14 @@ const os = require('os');
 
 module.exports = {
     name: 'clone',
-    alias: ['steal', 'take'],
+    aliases: ['clonesticker', 'stealsticker'],
+    permissions: 'ManageGuildExpressions',
     description: 'Clone a sticker (static or animated) and save it to the server',
     category: 'Sticker',
     usage: '!clone [name] | [tags]',
 
-    async execute(message, args, client, prefix) {
+    async execute(message, args, { client }) {
+        const prefix = client.prefixes.get(message.guild?.id) || '!';
         try {
             if (!message.guild) {
                 return message.reply('❌ **Error:** This command can only be used inside a server.');
@@ -83,7 +85,11 @@ module.exports = {
             let resizedBuffer;
             let tmpFilePath = null;
 
-            if (isAnimated) {
+            const isApng = attachment.contentType === 'image/apng';
+            if (isApng) {
+                // sharp kann APNG nicht animiert lesen: Original unverändert hochladen
+                resizedBuffer = buffer;
+            } else if (isAnimated) {
                 // Statt APNG nutzen wir GIF (verhindert die Streifen-Bugs von sharp-apng)
                 resizedBuffer = await sharp(buffer, { animated: true })
                     .resize(320, 320, {
@@ -144,13 +150,13 @@ module.exports = {
                 }
 
                 return message.reply({
-                    content: `✅ **${isAnimated ? 'Animated ' : ''}Sticker cloned and saved to server!**\n> **Name:** \`${sticker.name}\`\n> **Tags:** ${tags}\n> **Type:** ${isAnimated ? 'GIF (animated)' : 'PNG (static)'}\n> **ID:** \`${sticker.id}\``
+                    content: `✅ **${isAnimated ? 'Animated ' : ''}Sticker cloned and saved to server!**\n> **Name:** \`${sticker.name}\`\n> **Tags:** ${tags}\n> **Type:** ${isAnimated ? `${isApng ? 'APNG' : 'GIF'} (animated)` : 'PNG (static)'}\n> **ID:** \`${sticker.id}\``
                 });
 
             } catch (uploadError) {
                 console.error('Sticker upload failed:', uploadError);
                 // Fallback: Datei zurücksenden, wenn der Upload fehlschlägt
-                const file = new AttachmentBuilder(resizedBuffer, { name: isAnimated ? `${safeName}.gif` : `${safeName}.png` });
+                const file = new AttachmentBuilder(resizedBuffer, { name: isAnimated ? `${safeName}.${isApng ? 'png' : 'gif'}` : `${safeName}.png` });
                 return message.reply({
                     content: `⚠️ **Could not save to server:** \`${uploadError.message}\`\nHere is the cloned sticker instead:`,
                     files: [file]

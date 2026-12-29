@@ -1,6 +1,6 @@
 const {
     ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SectionBuilder, ThumbnailBuilder,
-    ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits, ChannelType
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits, Events
 } = require('discord.js');
 
 // ===================== UI (Components V2) =====================
@@ -52,12 +52,11 @@ const ui = (message, type, title, body, extra = {}) => card({
 const reply = (message, type, title, body, extra) => message.reply(v2(ui(message, type, title, body, extra)));
 
 // ===================== HELPER =====================
-// Supabase wirft keine Fehler von selbst
-async function db(query) {
-    const { data, error } = await query;
-    if (error) throw new Error(error.message);
-    return data;
-}
+const { db, saveRow } = require('../lib/db');
+const { canManageRole } = require('../lib/permissions');
+const state = require('../lib/state');
+const antiraid = require('./antiraid');
+const { findJail, getJailSettings } = require('./moderation');
 
 async function isBotOwner(message) {
     if (process.env.OWNER_ID) return message.author.id === process.env.OWNER_ID;
@@ -66,10 +65,6 @@ async function isBotOwner(message) {
 }
 
 const isGuildOwner = message => message.author.id === message.guild.ownerId;
-
-// Rolle muss unter der höchsten Rolle von Nutzer UND Bot liegen
-const canManageRole = (message, role) =>
-    role.editable && (isGuildOwner(message) || message.member.roles.highest.comparePositionTo(role) > 0);
 
 function getChannel(message, arg) {
     const id = arg?.match(/^<#(\d+)>$/)?.[1];
@@ -96,9 +91,12 @@ async function confirm(message, title, body) {
     }
 }
 
+// alle Namen, unter denen ein Befehl läuft
+const commandNames = (client, name) =>
+    [...client.commands].filter(([, command]) => command === client.commands.get(name)).map(([key]) => key);
+
 // ===================== STICKY =====================
 function initSticky(client) {
-    if (client.stickies) return;
     client.stickies = new Map();
     client.on('messageCreate', msg => {
         const sticky = client.stickies.get(msg.channelId);
@@ -109,6 +107,30 @@ function initSticky(client) {
             const sent = await msg.channel.send(v2(card({ title: '📌 Sticky', body: sticky.text }))).catch(() => null);
             sticky.lastId = sent?.id;
         }, 3000);
+    });
+}
+
+// ===================== ERINNERUNGEN =====================
+function scheduleReminder(client, supabase, { id, user_id, channel_id, content, due_at }) {
+    setTimeout(async () => {
+        const box = body => v2(card({ title: '⏰ Reminder', body }), { users: [user_id] });
+        try {
+            const user = await client.users.fetch(user_id);
+            await user.send(box(`**${content}**\nFrom: <#${channel_id}>`))
+                .catch(() => client.channels.cache.get(channel_id)?.send(box(`<@${user_id}> **${content}**`)));
+        } catch (error) {
+            console.error('Reminder:', error.message);
+        }
+        await state.deleteReminder(supabase, id);
+    }, Math.max(new Date(due_at) - Date.now(), 0));
+}
+
+// wird von index.js beim Laden aufgerufen
+function init(client, supabase) {
+    initSticky(client);
+    client.once(Events.ClientReady, async () => {
+        for (const s of await state.loadStickies(supabase)) client.stickies.set(s.channel_id, { text: s.content });
+        for (const reminder of await state.loadReminders(supabase)) scheduleReminder(client, supabase, reminder);
     });
 }
 
@@ -185,7 +207,7 @@ const subCommands = {
             const row = { guild_id: message.guild.id, enabled: on };
             const punish = args[1]?.toLowerCase();
             if (on) row.punish_action = ['ban', 'kick', 'timeout'].includes(punish) ? punish : 'ban';
-            await db(supabase.from('antinuke').upsert(row));
+            await saveRow(supabase, 'antinuke', ['guild_id'], row);
             return reply(message, 'success', `Antinuke ${on ? 'Enabled' : 'Disabled'}`,
                 on ? `Punishment: **${row.punish_action}**` : 'Protection is off.');
         }
@@ -201,13 +223,16 @@ const subCommands = {
         if (['on', 'enable'].includes(action)) {
             const limit = Math.min(Math.max(parseInt(args[1], 10) || 5, 2), 100);
             const seconds = Math.min(Math.max(parseInt(args[2], 10) || 10, 1), 3600);
-            await db(supabase.from('antiraid').upsert({
+            await saveRow(supabase, 'antiraid', ['guild_id'], {
                 guild_id: message.guild.id, enabled: true, join_limit: limit, time_window: seconds
-            }));
-            return reply(message, 'success', 'Antiraid Enabled', `🛡️ **${limit}** joins in **${seconds}s**`);
+            });
+            antiraid.clearCache(message.guild.id);
+            return reply(message, 'success', 'Antiraid Enabled', `🛡️ More than **${limit}** joins in **${seconds}s**: everyone who joined in that time gets **kicked**.`
+                + (message.guild.members.me.permissions.has('KickMembers') ? '' : '\n⚠️ I need **Kick Members** for this.'));
         }
         if (['off', 'disable'].includes(action)) {
-            await db(supabase.from('antiraid').upsert({ guild_id: message.guild.id, enabled: false }));
+            await saveRow(supabase, 'antiraid', ['guild_id'], { guild_id: message.guild.id, enabled: false });
+            antiraid.clearCache(message.guild.id);
             return reply(message, 'success', 'Antiraid Disabled', 'Protection is off.');
         }
         const data = await db(supabase.from('antiraid').select('enabled, join_limit, time_window')
@@ -244,7 +269,7 @@ const subCommands = {
             '`!autoresponder add <Trigger> <Response>`\n`!autoresponder remove <Trigger>`\n`!autoresponder list`');
     }, ['arsp', 'autoreply']),
 
-    'customize avatar': admin('Change bot avatar', (m, args) => changeProfile(m, 'avatar', args[0]), ['setavatar', 'botavatar']),
+    'customize avatar': admin('Change bot avatar', (m, args) => changeProfile(m, 'avatar', args[0]), ['botavatar']),
     'customize banner': admin('Change bot banner', (m, args) => changeProfile(m, 'banner', args[0]), ['setbanner', 'botbanner']),
     'customize bio': admin('Change bot bio', (m, args) => changeProfile(m, 'bio', args.join(' ')), ['setbio', 'botbio']),
 
@@ -256,7 +281,7 @@ const subCommands = {
         return reply(message, 'info', 'Customize', '`!customize avatar <URL>`\n`!customize banner <URL>`\n`!customize bio <Text>`');
     }, ['custom']),
 
-    disablecommand: admin('Disable a command', (message, args) => {
+    disablecommand: admin('Disable a command', async (message, args, { supabase }) => {
         const cmd = args[0]?.toLowerCase();
         const locked = ['enablecommand', 'enable', 'cmdon', 'disablecommand', 'disable', 'cmdoff'];
         if (!cmd || locked.includes(cmd)) return reply(message, 'error', 'Invalid Command', '`!disablecommand <Command>`');
@@ -264,13 +289,16 @@ const subCommands = {
         const disabled = message.client.disabledCommands;
         if (!disabled.has(message.guild.id)) disabled.set(message.guild.id, new Set());
         disabled.get(message.guild.id).add(message.client.commands.get(cmd));
+        await state.saveDisabled(supabase, message.guild.id, commandNames(message.client, cmd), true);
         return reply(message, 'success', 'Deactivated', `\`${cmd}\` has been deactivated.`);
     }, ['disable', 'cmdoff']),
 
-    enablecommand: admin('Enable a command', (message, args) => {
+    enablecommand: admin('Enable a command', async (message, args, { supabase }) => {
         const cmd = args[0]?.toLowerCase();
         if (!cmd) return reply(message, 'error', 'No Command', '`!enablecommand <Command>`');
+        if (!message.client.commands.has(cmd)) return reply(message, 'error', 'Not Found', `\`${cmd}\` does not exist!`);
         message.client.disabledCommands.get(message.guild.id)?.delete(message.client.commands.get(cmd));
+        await state.saveDisabled(supabase, message.guild.id, commandNames(message.client, cmd), false);
         return reply(message, 'success', 'Activated', `\`${cmd}\` has been activated.`);
     }, ['enable', 'cmdon']),
 
@@ -360,43 +388,6 @@ const subCommands = {
         })));
     }, ['rules']),
 
-    settings: admin('Bot settings', async (message, args, { supabase }) => {
-        const key = args[0]?.toLowerCase();
-        const valid = ['prefix', 'log_channel', 'welcome_channel', 'welcome_message', 'leave_channel', 'leave_message'];
-        const guildId = message.guild.id;
-
-        if (key) {
-            if (!valid.includes(key)) return reply(message, 'error', 'Unknown Setting', valid.map(v => `\`${v}\``).join(' '));
-            const isChannel = key.endsWith('_channel');
-            const value = isChannel ? getChannel(message, args[1])?.id : args.slice(1).join(' ');
-            if (!value || (key === 'prefix' && value.length > 5)) {
-                return reply(message, 'error', 'Invalid Value',
-                    isChannel ? 'Mention a channel!' : 'Enter a value (prefix max. 5 characters).');
-            }
-            if (key === 'prefix') {
-                if (/\s/.test(value)) return reply(message, 'error', 'Invalid Value', 'No spaces in the prefix.');
-                await db(supabase.from('custom_prefixes').upsert({ guild_id: guildId, prefix: value }));
-                message.client.prefixes.set(guildId, value);
-            } else {
-                await db(supabase.from('bot_settings').upsert({ guild_id: guildId, [key]: value }));
-            }
-            return reply(message, 'success', 'Settings Saved', `${key} = ${isChannel ? `<#${value}>` : value}`);
-        }
-
-        const get = (table, columns) => db(supabase.from(table).select(columns).eq('guild_id', guildId).maybeSingle());
-        const [data, an, ar] = await Promise.all([get('bot_settings', '*'), get('antinuke', 'enabled'), get('antiraid', 'enabled')]);
-        const ch = id => (id ? `<#${id}>` : '*not set*');
-        return reply(message, 'info', '⚙️ Bot Settings', [
-            `**Prefix:** \`${message.client.prefixes.get(guildId) || '!'}\``,
-            `**Log:** ${ch(data?.log_channel)}`,
-            `**Welcome:** ${ch(data?.welcome_channel)}`,
-            `**Leave:** ${ch(data?.leave_channel)}`,
-            `**Antinuke:** ${an?.enabled ? '🟢 On' : '🔴 Off'}`,
-            `**Antiraid:** ${ar?.enabled ? '🟢 On' : '🔴 Off'}`,
-            '', '-# !settings <option> <value>'
-        ].join('\n'), { thumbnail: message.guild.iconURL() });
-    }, ['config']),
-
     status: admin('Change bot status', async (message, args) => {
         if (!await isBotOwner(message)) return reply(message, 'error', 'Owner only', 'This changes the bot on all servers.');
         const types = { playing: 0, play: 0, game: 0, streaming: 1, stream: 1, listening: 2, listen: 2, watching: 3, watch: 3, competing: 5, comp: 5 };
@@ -411,8 +402,7 @@ const subCommands = {
         return reply(message, 'success', 'Status Changed', `${type}: ${text}`);
     }, ['setstatus', 'botstatus']),
 
-    stickymessage: admin('Set sticky message', (message, args) => {
-        initSticky(message.client);
+    stickymessage: admin('Set sticky message', async (message, args, { supabase }) => {
         const target = getChannel(message, args[0]);
         const channel = target || message.channel;
         const text = args.slice(target ? 1 : 0).join(' ');
@@ -421,9 +411,11 @@ const subCommands = {
         clearTimeout(message.client.stickies.get(channel.id)?.timer);
         if (text.toLowerCase() === 'off') {
             message.client.stickies.delete(channel.id);
+            await state.saveSticky(supabase, message.guild.id, channel.id, null);
             return reply(message, 'success', 'Sticky Removed', `${channel}`);
         }
         message.client.stickies.set(channel.id, { text });
+        await state.saveSticky(supabase, message.guild.id, channel.id, text);
         return reply(message, 'success', 'Sticky Set', `Will stay at the bottom of ${channel}.`);
     }, ['sticky']),
 
@@ -474,8 +466,8 @@ const subCommands = {
         await msg.edit(v2(ui(message, 'success', 'Done', `${count} unbanned, ${failed} failed.`)));
     }, ['unbannall']),
 
-    unjailall: admin('Release all from jail', async (message) => {
-        const jail = message.guild.roles.cache.find(r => r.name.toLowerCase() === 'jail');
+    unjailall: admin('Release all from jail', async (message, args, { supabase }) => {
+        const jail = findJail(message.guild, await getJailSettings(supabase, message.guild.id));
         if (!jail) return reply(message, 'error', 'Error', 'No jail role exists!');
         await message.guild.members.fetch();
         let count = 0;
@@ -495,7 +487,7 @@ const subCommands = {
         aliases: ['reminder', 'rw'],
         description: 'Set a reminder',
         category: 'Admin',
-        async execute(message, args) {
+        async execute(message, args, { client, supabase }) {
             const match = args[0]?.match(/^(\d+)([smhd])?$/i);
             const text = args.slice(1).join(' ');
             const units = { s: 1e3, m: 6e4, h: 36e5, d: 864e5 };
@@ -505,12 +497,11 @@ const subCommands = {
             }
             await reply(message, 'success', 'Reminder Set', `<t:${Math.floor((Date.now() + ms) / 1000)}:R>: **${text}**`);
 
-            setTimeout(() => {
-                const box = body => v2(card({ title: '⏰ Reminder', body }), { users: [message.author.id] });
-                message.author.send(box(`**${text}**\nFrom: ${message.channel}`))
-                    .catch(() => message.channel.send(box(`${message.author} **${text}**`)))
-                    .catch(() => {});
-            }, ms);
+            const reminder = await state.addReminder(supabase, {
+                user_id: message.author.id, channel_id: message.channel.id, content: text,
+                due_at: new Date(Date.now() + ms).toISOString()
+            });
+            scheduleReminder(client, supabase, reminder);
         }
     },
 
@@ -525,19 +516,7 @@ const subCommands = {
         }
         await message.channel.setRateLimitPerUser(seconds);
         return reply(message, 'success', 'Slowmode', seconds ? `${seconds}s` : 'Disabled');
-    }, ['slow']),
-
-    serverinfo: admin('Server overview', message => {
-        const g = message.guild;
-        return reply(message, 'info', g.name, [
-            `👑 <@${g.ownerId}>`,
-            `👥 **${g.memberCount}** members`,
-            `💬 **${g.channels.cache.filter(c => c.type === ChannelType.GuildText).size}** text channels`,
-            `🎭 **${g.roles.cache.size - 1}** roles`,
-            `🚀 **${g.premiumSubscriptionCount ?? 0}** boosts`,
-            `📅 <t:${Math.floor(g.createdTimestamp / 1000)}:D>`
-        ].join('\n'), { thumbnail: g.iconURL() });
-    }, ['si'])
+    }, ['slow'])
 };
 
 // Zentrales Error-Handling für alle Befehle
@@ -554,4 +533,4 @@ for (const [name, command] of Object.entries(subCommands)) {
     };
 }
 
-module.exports = { category: 'Admin', subCommands };
+module.exports = { category: 'Admin', subCommands, init };

@@ -1,3 +1,5 @@
+const { saveRow } = require('../lib/db');
+
 module.exports = {
     category: 'Server',
     subCommands: {
@@ -40,17 +42,12 @@ module.exports = {
                     });
                 }
                 
-                // ⭐ DEBUG: Prüfe Supabase Verbindung
-                console.log(`🔍 Versuche Sprache zu speichern: Guild=${message.guild.id}, Lang=${newLang}`);
-                
-                // ⭐ In Supabase speichern - MIT ERROR HANDLING!
-                const { data, error } = await supabase
-                    .from('server_languages')
-                    .upsert({
-                        guild_id: message.guild.id,
-                        language: newLang
-                    })
-                    .select();
+                let error = null;
+                try {
+                    await saveRow(supabase, 'server_languages', ['guild_id'], { guild_id: message.guild.id, language: newLang });
+                } catch (e) {
+                    error = e;
+                }
                 
                 if (error) {
                     console.error('❌ Supabase Fehler:', error);
@@ -70,7 +67,6 @@ module.exports = {
                 
                 // ⭐ Erfolg: Cache updaten
                 client.languages.set(message.guild.id, newLang);
-                console.log(`✅ Sprache gespeichert: ${newLang}, Data:`, data);
                 
                 // Erfolgsmeldung
                 const successTitle = newLang === 'de' ? '✅ Sprache geändert' : '✅ Language Changed';

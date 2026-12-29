@@ -8,6 +8,9 @@ const { createClient } = require('@supabase/supabase-js');
 const ws = require('ws'); // WebSocket für Node 20
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const { db, saveRow } = require('./lib/db');
+const { loadDisabled } = require('./lib/state');
 
 const languages = { de: require('./languages/de.js'), en: require('./languages/en.js') };
 
@@ -39,8 +42,10 @@ const client = new Client({
         GatewayIntentBits.GuildExpressions, // Emoji-Logs
         GatewayIntentBits.GuildInvites      // Invite-Logs
     ],
-    // nötig für Reaktionen auf alte Nachrichten
-    partials: [Partials.Message, Partials.Channel, Partials.Reaction]
+    // nötig für Reaktionen auf alte Nachrichten und Austritte nicht gecachter Nutzer
+    partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User, Partials.GuildMember],
+    // niemals @everyone, @here oder Rollen pingen, außer eine Nachricht erlaubt es ausdrücklich
+    allowedMentions: { parse: ['users'], repliedUser: true }
 });
 
 client.commands = new Collection();
@@ -50,6 +55,7 @@ client.languages = new Map();
 client.snipes = new Map();
 client.disabledCommands = new Map(); // guildId -> Set von Befehlen
 client.wordfilters = new Map();
+client.blacklist = new Set(); // Nutzer, die den Bot nicht benutzen dürfen
 
 // Ein Fehler in einem Event darf die anderen nicht stoppen
 const on = (event, handler) => client.on(event, async (...args) => {
@@ -85,7 +91,8 @@ const notice = (type, content) => v2(container(STYLE[type][0], `${STYLE[type][1]
 async function getLanguage(guildId) {
     if (!guildId) return 'de';
     if (client.languages.has(guildId)) return client.languages.get(guildId);
-    const { data } = await supabase.from('server_languages').select('language').eq('guild_id', guildId).maybeSingle();
+    const { data, error } = await supabase.from('server_languages').select('language').eq('guild_id', guildId).maybeSingle();
+    if (error) return 'de'; // nicht cachen, beim nächsten Mal neu versuchen
     const lang = data?.language || 'de';
     client.languages.set(guildId, lang);
     return lang;
@@ -103,7 +110,8 @@ global.tEmbed = async (guildId, type, titleKey, descKey, replacements = {}) =>
 
 async function getPrefix(guildId) {
     if (client.prefixes.has(guildId)) return client.prefixes.get(guildId);
-    const { data } = await supabase.from('custom_prefixes').select('prefix').eq('guild_id', guildId).maybeSingle();
+    const { data, error } = await supabase.from('custom_prefixes').select('prefix').eq('guild_id', guildId).maybeSingle();
+    if (error) return '!'; // nicht cachen, beim nächsten Mal neu versuchen
     const prefix = data?.prefix || '!';
     client.prefixes.set(guildId, prefix);
     return prefix;
@@ -150,6 +158,21 @@ client.once(Events.ClientReady, async () => {
     const { data: prefixes } = await supabase.from('custom_prefixes').select('*');
     prefixes?.forEach(p => client.prefixes.set(p.guild_id, p.prefix));
 
+    const { data: blacklist, error: blacklistError } = await supabase.from('blacklist').select('user_id');
+    if (blacklistError) console.error('Blacklist laden:', blacklistError.message);
+    blacklist?.forEach(b => client.blacklist.add(b.user_id));
+
+    for (const { guild_id, command } of await loadDisabled(supabase)) {
+        if (!client.commands.has(command)) continue;
+        if (!client.disabledCommands.has(guild_id)) client.disabledCommands.set(guild_id, new Set());
+        client.disabledCommands.get(guild_id).add(client.commands.get(command));
+    }
+
+    // wer beim Start schon im Voice ist, wird ab jetzt gezählt
+    for (const guild of client.guilds.cache.values()) {
+        for (const state of guild.voiceStates.cache.values()) await trackVoiceStart(state);
+    }
+
     const { data: configs } = await supabase.from('voicemaster_config').select('*');
     for (const cfg of configs || []) {
         const { data: channels } = await supabase.from('voicemaster_channels').select('*').eq('guild_id', cfg.guild_id);
@@ -159,6 +182,15 @@ client.once(Events.ClientReady, async () => {
             voiceChannels: new Map((channels || []).map(c => [c.channel_id, c.owner_id]))
         });
     }
+});
+
+// ========== SERVER-WHITELIST ==========
+// Ist die Liste leer, darf jeder Server den Bot nutzen. Bestehende Server bleiben unberührt.
+on('guildCreate', async guild => {
+    const allowed = await db(supabase.from('guild_whitelist').select('guild_id'));
+    if (!allowed.length || allowed.some(g => g.guild_id === guild.id)) return;
+    console.log(`Server ${guild.id} ist nicht auf der Whitelist, verlasse ihn`);
+    await guild.leave();
 });
 
 // ========== WORDFILTER ==========
@@ -200,7 +232,7 @@ on('messageCreate', async message => {
     const args = message.content.slice(prefix.length).trim().split(/ +/);
     const commandName = args.shift().toLowerCase();
     const command = client.commands.get(commandName);
-    if (!command) return;
+    if (!command || client.blacklist.has(message.author.id)) return;
 
     if (client.disabledCommands.get(message.guild.id)?.has(command)) {
         return message.reply(notice('warn', 'This command is disabled on this server.'));
@@ -226,12 +258,28 @@ const ephemeral = (type, content) => {
     payload.flags |= MessageFlags.Ephemeral;
     return payload;
 };
-const isStaff = member => member.permissions.has(PermissionFlagsBits.ManageChannels);
+// Mods oder Mitglieder einer Rolle, die im Ticket-Channel freigeschaltet ist
+const isStaff = (member, channel) => member.permissions.has(PermissionFlagsBits.ManageChannels) ||
+    channel.permissionOverwrites.cache.some(o => o.id !== channel.guild.id &&
+        o.allow.has(PermissionFlagsBits.ViewChannel) && member.roles.cache.has(o.id));
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const openingTickets = new Set();
 async function handleTicketButton(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    // Doppelklick soll keine zwei Tickets öffnen
+    const lock = `${interaction.guild.id}:${interaction.user.id}`;
+    if (openingTickets.has(lock)) return interaction.editReply(notice('warn', 'Your ticket is already being created.'));
+    openingTickets.add(lock);
+    try {
+        await openTicket(interaction);
+    } finally {
+        openingTickets.delete(lock);
+    }
+}
+
+async function openTicket(interaction) {
     const done = (type, content) => interaction.editReply(notice(type, content));
 
     const [, type, categoryId] = interaction.customId.split('_');
@@ -247,7 +295,11 @@ async function handleTicketButton(interaction) {
     const { data: counter } = await supabase.from('ticket_counter').select('counter')
         .eq('guild_id', guild.id).maybeSingle();
     const number = counter?.counter || 1;
-    await supabase.from('ticket_counter').upsert({ guild_id: guild.id, counter: number + 1 });
+    await saveRow(supabase, 'ticket_counter', ['guild_id'], { guild_id: guild.id, counter: number + 1 });
+
+    const { data: panel } = await supabase.from('ticket_panels').select('support_role_id')
+        .eq('guild_id', guild.id).eq('message_id', interaction.message.id).maybeSingle();
+    const supportRole = guild.roles.cache.get(panel?.support_role_id);
 
     const access = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
     const channel = await guild.channels.create({
@@ -257,6 +309,7 @@ async function handleTicketButton(interaction) {
         permissionOverwrites: [
             { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
             { id: user.id, allow: access },
+            ...(supportRole ? [{ id: supportRole.id, allow: access }] : []),
             { id: client.user.id, allow: [...access, PermissionFlagsBits.ManageChannels] }
         ]
     });
@@ -308,7 +361,9 @@ async function handleTicketClose(interaction) {
 
         const { data: settings } = await supabase.from('ticket_settings').select('log_channel_id')
             .eq('guild_id', guild.id).maybeSingle();
-        const logChannel = guild.channels.cache.get(settings?.log_channel_id);
+        const { data: panelConfig } = await supabase.from('ticket_panel_config').select('data')
+            .eq('guild_id', guild.id).maybeSingle();
+        const logChannel = guild.channels.cache.get(settings?.log_channel_id || panelConfig?.data?.logChannelId);
         if (logChannel) {
             await logChannel.send(v2(container(0x57F287,
                 `## Ticket Closed\n**${ticket.ticket_id}** (${ticket.type})\nCreated by: ${ticket.creator_tag}\nClosed by: ${user.tag}`)));
@@ -326,7 +381,7 @@ async function handleTicketClose(interaction) {
 async function handleTicketClaim(interaction) {
     const { channel, member, user } = interaction;
     if (!channel.name.startsWith('ticket-')) return interaction.reply(ephemeral('error', 'This is not a ticket channel!'));
-    if (!isStaff(member)) return interaction.reply(ephemeral('error', 'Only staff can claim tickets!'));
+    if (!isStaff(member, channel)) return interaction.reply(ephemeral('error', 'Only staff can claim tickets!'));
     await interaction.deferReply();
 
     // nur setzen, wenn noch niemand geclaimt hat
@@ -346,7 +401,7 @@ on('interactionCreate', async interaction => {
     const id = interaction.customId;
 
     try {
-        if (/^(memory|rps|pp)_/.test(id)) return await handleGameButtons(interaction, client, supabase);
+        if (/^(memory|rps|pp)_/.test(id)) return await handleGameButtons(interaction);
         if (id.startsWith('vm_')) return await handleVoiceMasterButton(interaction, client, supabase);
         if (id === 'ticket_close') return await handleTicketClose(interaction);
         if (id === 'ticket_claim') return await handleTicketClaim(interaction);
@@ -362,6 +417,7 @@ on('interactionCreate', async interaction => {
 // ========== MEMBER UPDATE ==========
 on('guildMemberUpdate', async (oldMember, newMember) => {
     await handleBoosterUpdate(oldMember, newMember, supabase);
+    if (oldMember.partial) return; // alter Stand unbekannt, sonst würden alle Rollen als neu geloggt
     await logEvent.memberNicknameChange(oldMember, newMember);
 
     for (const role of newMember.roles.cache.filter(r => !oldMember.roles.cache.has(r.id)).values()) {
@@ -411,6 +467,8 @@ async function reactionRole(reaction, user, add) {
 
 for (const [event, add] of [['messageReactionAdd', true], ['messageReactionRemove', false]]) {
     on(event, async (reaction, user) => {
+        if (user.bot) return;
+        if (user.partial) await user.fetch();
         if (user.bot) return;
         if (reaction.partial) await reaction.fetch();
         if (reaction.message.partial) await reaction.message.fetch();
@@ -505,4 +563,15 @@ on('roleUpdate', (o, n) => logEvent.roleUpdate(o, n));
 process.on('unhandledRejection', error => console.error('Unhandled rejection:', error));
 process.on('uncaughtException', error => console.error('Uncaught exception:', error));
 
-client.login(process.env.TOKEN);
+// Hoster wie Render erwarten einen offenen Port
+if (process.env.PORT) {
+    http.createServer((req, res) => {
+        res.writeHead(client.isReady() ? 200 : 503);
+        res.end(client.isReady() ? 'ok' : 'starting');
+    }).listen(process.env.PORT);
+}
+
+client.login(process.env.TOKEN).catch(error => {
+    console.error('Login fehlgeschlagen:', error.message);
+    process.exit(1);
+});

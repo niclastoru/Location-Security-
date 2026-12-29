@@ -25,11 +25,7 @@ const ok = (message, content) => message.reply(note(0x57F287, `✅ ${content}`))
 const fail = (message, content) => message.reply(note(0xED4245, `❌ ${content}`));
 
 // ===================== DATEN =====================
-async function db(query) {
-    const { data, error } = await query;
-    if (error) throw new Error(error.message);
-    return data;
-}
+const { db, saveRow } = require('../lib/db');
 
 const DEFAULTS = () => ({
     title: 'Support Ticket', description: 'Need help? Click a button to open a ticket.',
@@ -226,7 +222,7 @@ async function openTicket(interaction, supabase, key) {
 
         const [counter] = await db(supabase.from('ticket_counter').select('counter').eq('guild_id', guild.id).limit(1));
         const number = counter?.counter || 1;
-        await db(supabase.from('ticket_counter').upsert({ guild_id: guild.id, counter: number + 1 }));
+        await saveRow(supabase, 'ticket_counter', ['guild_id'], { guild_id: guild.id, counter: number + 1 });
 
         const access = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
             PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];

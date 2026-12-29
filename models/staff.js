@@ -1,3 +1,4 @@
+const { saveRow } = require('../lib/db');
 const { EmbedBuilder } = require('discord.js');
 
 // ⭐ HELPER: Build nice embeds with language support
@@ -76,8 +77,8 @@ async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fiel
         }
     };
     
-    const title = titles[lang]?.[titleKey] || titleKey;
-    let description = descriptions[lang]?.[descKey] || descKey;
+    const title = (titles[lang] || titles.en)[titleKey] || titleKey;
+    let description = (descriptions[lang] || descriptions.en)[descKey] || descKey;
     
     if (typeof description === 'function') {
         if (Array.isArray(fields)) {
@@ -127,8 +128,6 @@ module.exports = {
             async execute(message, args, { client, supabase }) {
                 const action = args[0]?.toLowerCase();
                 const value = args[1];
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (action === 'role') {
                     const role = message.mentions.roles.first() || message.guild.roles.cache.get(value);
                     if (!role) {
@@ -137,7 +136,7 @@ module.exports = {
                         });
                     }
                     
-                    await supabase.from('jail_settings').upsert({
+                    await saveRow(supabase, 'jail_settings', ['guild_id'], {
                         guild_id: message.guild.id,
                         jail_role: role.id
                     });
@@ -155,7 +154,7 @@ module.exports = {
                         });
                     }
                     
-                    await supabase.from('jail_settings').upsert({
+                    await saveRow(supabase, 'jail_settings', ['guild_id'], {
                         guild_id: message.guild.id,
                         jail_channel: channel.id
                     });
@@ -199,10 +198,8 @@ module.exports = {
             async execute(message, args, { client, supabase }) {
                 const action = args[0]?.toLowerCase();
                 const msg = args.slice(1).join(' ');
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (action === 'set' && msg) {
-                    await supabase.from('jail_settings').upsert({
+                    await saveRow(supabase, 'jail_settings', ['guild_id'], {
                         guild_id: message.guild.id,
                         jail_message: msg
                     });
@@ -214,7 +211,7 @@ module.exports = {
                 
                 if (action === 'reset' || action === 'default') {
                     const defaultMsg = 'You are in jail!';
-                    await supabase.from('jail_settings').upsert({
+                    await saveRow(supabase, 'jail_settings', ['guild_id'], {
                         guild_id: message.guild.id,
                         jail_message: defaultMsg
                     });
@@ -255,8 +252,6 @@ module.exports = {
             description: 'Shows all settings',
             category: 'Settings',
             async execute(message, args, { client, supabase }) {
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const { data: jail } = await supabase
                     .from('jail_settings')
                     .select('*')
@@ -304,10 +299,8 @@ module.exports = {
             async execute(message, args, { client, supabase }) {
                 const action = args[0]?.toLowerCase();
                 const role = message.mentions.roles.first();
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (action === 'add' && role) {
-                    await supabase.from('staff_roles').upsert({
+                    await saveRow(supabase, 'staff_roles', ['guild_id', 'role_id'], {
                         guild_id: message.guild.id,
                         role_id: role.id,
                         role_name: role.name
@@ -352,8 +345,6 @@ module.exports = {
             description: 'Lists all staff roles',
             category: 'Settings',
             async execute(message, args, { client, supabase }) {
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const { data } = await supabase
                     .from('staff_roles')
                     .select('role_id, role_name')
@@ -388,10 +379,8 @@ module.exports = {
             async execute(message, args, { client, supabase }) {
                 const action = args[0]?.toLowerCase();
                 const target = message.mentions.users.first() || await message.client.users.fetch(args[1]).catch(() => null);
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (action === 'add' && target) {
-                    await supabase.from('staff_whitelist').upsert({
+                    await saveRow(supabase, 'staff_whitelist', ['guild_id', 'user_id'], {
                         guild_id: message.guild.id,
                         user_id: target.id,
                         username: target.username
@@ -446,12 +435,10 @@ module.exports = {
         
         // ========== STAFF ==========
         staff: {
-            aliases: ['staffinfo', 'team'],
+            aliases: ['staffinfo'],
             description: 'Shows all staff members',
             category: 'Settings',
             async execute(message, args, { client, supabase }) {
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const { data: staffRoles } = await supabase
                     .from('staff_roles')
                     .select('role_id')

@@ -1,4 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
+const { calculate } = require('../lib/calculate');
+const short = value => (value.length > 200 ? `${value.slice(0, 199)}…` : value);
 const https = require('https');
 
 // Google Search API (kostenlos, kein API Key nötig - verwendet eine öffentliche API)
@@ -102,7 +104,7 @@ module.exports = {
             description: 'Ask Google a question',
             category: 'Utility',
             async execute(message, args, { client }) {
-                const query = args.join(' ');
+                const query = short(args.join(' '));
                 
                 if (!query) {
                     const embed = new EmbedBuilder()
@@ -144,8 +146,6 @@ module.exports = {
                         .setDescription(response.description)
                         .addFields([
                             { name: '🔍 Search Query', value: `\`${query}\``, inline: true },
-                            { name: '🤖 Powered by', value: 'Google Search API', inline: true },
-                            { name: '📊 Search Time', value: `${Math.floor(Math.random() * 200) + 50}ms`, inline: true },
                             { name: '💡 Google Fact', value: randomFact, inline: false }
                         ])
                         .setFooter({ text: `Requested by ${message.author.tag} | I'm feeling lucky! 🍀`, iconURL: message.author.displayAvatarURL({ dynamic: true }) })
@@ -164,7 +164,7 @@ module.exports = {
                         .setDescription(`*"I'm sorry, I couldn't find an answer to "${query}". But here's a fun fact instead!*`)
                         .addFields([
                             { name: '💡 Fun Fact', value: googleFacts[Math.floor(Math.random() * googleFacts.length)], inline: false },
-                            { name: '💻 Try these commands instead:', value: '`!wolfram` - Wolfram Alpha\n`!wiki` - Wikipedia\n`!urban` - Urban Dictionary', inline: false }
+                            { name: '💻 Try these commands instead:', value: '`!wolfram` - Calculator\n`!define` - Dictionary', inline: false }
                         ])
                         .setFooter({ text: 'Google API is currently busy. Try again later!' })
                         .setTimestamp();
@@ -180,12 +180,12 @@ module.exports = {
             description: 'Ask Wolfram Alpha (math, science, data)',
             category: 'Utility',
             async execute(message, args, { client }) {
-                const query = args.join(' ');
+                const query = short(args.join(' '));
                 
                 if (!query) {
                     const embed = new EmbedBuilder()
                         .setColor(0xED4245)
-                        .setDescription('Usage: `!wolfram <question>`\n\n**Examples:**\n• `!wolfram integral of x^2`\n• `!wolfram 2+2`\n• `!wolfram population of Germany`\n• `!wolfram distance from Earth to Mars`')
+                        .setDescription('Usage: `!wolfram <question>`\n\n**Examples:**\n• `!wolfram 2^10`\n• `!wolfram 2+2`\n• `!wolfram sqrt(16)`')
                         .setTimestamp();
                     return message.reply({ embeds: [embed] });
                 }
@@ -195,14 +195,10 @@ module.exports = {
                 // Simple math calculations (offline fallback)
                 let mathResult = null;
                 try {
-                    // Check if it's a simple math expression
-                    if (/^[\d\s\+\-\*\/\(\)\.]+$/.test(query)) {
-                        const result = eval(query);
-                        if (typeof result === 'number' && !isNaN(result)) {
-                            mathResult = result;
-                        }
-                    }
-                } catch (e) {}
+                    mathResult = calculate(query);
+                } catch {
+                    // keine Rechenaufgabe
+                }
                 
                 if (mathResult !== null) {
                     const embed = new EmbedBuilder()
@@ -214,7 +210,7 @@ module.exports = {
                             { name: '⚡ Fast Compute', value: 'Calculated locally (offline)', inline: true },
                             { name: '📅 Timestamp', value: `<t:${Math.floor(Date.now() / 1000)}:R>`, inline: true }
                         ])
-                        .setFooter({ text: `Requested by ${message.author.tag} | Wolfram Alpha API` })
+                        .setFooter({ text: `Requested by ${message.author.tag}` })
                         .setTimestamp();
                     
                     await thinkingMsg.edit({ content: null, embeds: [embed] });
@@ -240,7 +236,7 @@ module.exports = {
             description: 'Get definition of a word',
             category: 'Utility',
             async execute(message, args, { client }) {
-                const word = args.join(' ');
+                const word = short(args.join(' '));
                 
                 if (!word) {
                     const embed = new EmbedBuilder()
@@ -267,7 +263,7 @@ module.exports = {
                                         .setColor(0xED4245)
                                         .setDescription(`❌ No definition found for **${word}**`)
                                         .setTimestamp();
-                                    thinkingMsg.edit({ content: null, embeds: [embed] });
+                                    thinkingMsg.edit({ content: null, embeds: [embed] }).catch(() => {});
                                     return;
                                 }
                                 
@@ -288,13 +284,13 @@ module.exports = {
                                     .setFooter({ text: `Powered by Free Dictionary API` })
                                     .setTimestamp();
                                 
-                                thinkingMsg.edit({ content: null, embeds: [embed] });
+                                thinkingMsg.edit({ content: null, embeds: [embed] }).catch(() => {});
                             } catch {
                                 const embed = new EmbedBuilder()
                                     .setColor(0xED4245)
                                     .setDescription(`❌ Could not define **${word}**`)
                                     .setTimestamp();
-                                thinkingMsg.edit({ content: null, embeds: [embed] });
+                                thinkingMsg.edit({ content: null, embeds: [embed] }).catch(() => {});
                             }
                         });
                     }).on('error', () => {
@@ -302,10 +298,10 @@ module.exports = {
                             .setColor(0xED4245)
                             .setDescription('❌ Dictionary API is currently unavailable')
                             .setTimestamp();
-                        thinkingMsg.edit({ content: null, embeds: [embed] });
+                        thinkingMsg.edit({ content: null, embeds: [embed] }).catch(() => {});
                     });
                 } catch (error) {
-                    thinkingMsg.edit({ content: '❌ An error occurred. Please try again.' });
+                    thinkingMsg.edit({ content: '❌ An error occurred. Please try again.' }).catch(() => {});
                 }
             }
         }

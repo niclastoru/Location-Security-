@@ -1,4 +1,5 @@
 const sharp = require('sharp');
+const { getReaction } = require('../lib/reactions');
 const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags,
     ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder
@@ -75,14 +76,15 @@ async function render(label, body, avatars = []) {
 }
 
 // Container wie im Vorbild: Textzeile, Bild, Signatur
-function payload({ image, caption }) {
+// image ist ein Buffer, gif eine Adresse
+function payload({ image, gif, caption, credit }) {
     const box = new ContainerBuilder().setAccentColor(parseInt(ACCENT.slice(1), 16))
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(caption))
         .addMediaGalleryComponents(new MediaGalleryBuilder()
-            .addItems(new MediaGalleryItemBuilder().setURL('attachment://fun.png')))
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${bot.username}`));
+            .addItems(new MediaGalleryItemBuilder().setURL(gif || 'attachment://fun.png')))
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${bot.username}${credit ? ` · ${credit}` : ''}`));
     return {
-        components: [box], files: [{ attachment: image, name: 'fun.png' }],
+        components: [box], files: gif ? [] : [{ attachment: image, name: 'fun.png' }],
         flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [], repliedUser: false }
     };
 }
@@ -207,6 +209,11 @@ const actionCommands = Object.fromEntries(Object.entries(ACTIONS).map(([name, [t
     [name, command(`!${name} @user`, aliases, async (message) => {
         const target = message.mentions.users.first();
         if (!target || target.id === message.author.id) return hint(message, `\`!${name} @User\``);
+        const reaction = name === 'cheat' ? null : await getReaction(name); // dafür gibt es keine GIFs
+        if (reaction) {
+            return send(message, { ...reaction, caption: `**${message.author.username}** ${verb} **${target.username}**` });
+        }
+        // kein GIF erreichbar: Karte mit beiden Avataren
         const caption = `${clean(message.author.username)} ${verb} ${clean(target.username)}`;
         return send(message, await pairCard(title, caption, message.author, target));
     })]));
@@ -332,8 +339,11 @@ const subCommands = {
         return send(message, await pairCard('MARRIED', `since ${since}`, user, partner));
     }),
 
-    cry: command('Cry', ['weep'], async message =>
-        send(message, await textCard(message.author, 'CRY', ['is crying...']))),
+    cry: command('Cry', ['weep'], async message => {
+        const reaction = await getReaction('cry');
+        return send(message, reaction ? { ...reaction, caption: `**${message.author.username}** is crying...` }
+            : await textCard(message.author, 'CRY', ['is crying...']));
+    }),
 
     fortune: command('Open a fortune cookie', ['cookie'], async (message) => {
         const fortunes = [['A big surprise', 'is waiting for you.'], ['Your future', 'looks bright.'],

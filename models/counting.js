@@ -1,7 +1,20 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } = require('discord.js');
+const { saveRow, db } = require('../lib/db');
+const { EmbedBuilder } = require('discord.js');
 
 // Cache für schnellen Zugriff
 const countingCache = new Map();
+// nach einem Reset wird der nächste neue Rekord genau einmal gemeldet
+const recordPending = new Set();
+
+// pro Server eine Zahl nach der anderen, sonst zählen gleichzeitige Nachrichten doppelt
+const queues = new Map();
+function handleCountingMessage(message, supabase) {
+    const id = message.guild.id;
+    const run = (queues.get(id) || Promise.resolve()).then(() => countMessage(message, supabase));
+    const done = run.catch(() => {}).then(() => { if (queues.get(id) === done) queues.delete(id); });
+    queues.set(id, done);
+    return run;
+}
 
 // ========== HELPER FUNCTIONS ==========
 
@@ -10,22 +23,15 @@ async function getCountingChannel(guildId, supabase) {
         return countingCache.get(guildId);
     }
     
-    const { data } = await supabase
-        .from('counting_channels')
-        .select('*')
-        .eq('guild_id', guildId)
-        .single();
+    // bei Datenbankfehlern nichts cachen, sonst bleibt Counting bis zum Neustart aus
+    const data = await db(supabase.from('counting_channels').select('*').eq('guild_id', guildId).maybeSingle());
     
     countingCache.set(guildId, data);
     return data;
 }
 
 async function getCountingSettings(guildId, supabase) {
-    const { data } = await supabase
-        .from('counting_settings')
-        .select('*')
-        .eq('guild_id', guildId)
-        .single();
+    const data = await db(supabase.from('counting_settings').select('*').eq('guild_id', guildId).maybeSingle());
     
     return data || {
         reset_on_mistake: true,
@@ -43,7 +49,7 @@ async function updateUserStats(guildId, userId, supabase) {
         .select('*')
         .eq('guild_id', guildId)
         .eq('user_id', userId)
-        .single();
+        .maybeSingle();
     
     if (existing) {
         await supabase
@@ -70,7 +76,7 @@ async function updateHighestNumber(guildId, currentNumber, supabase) {
         .from('counting_channels')
         .select('highest_number')
         .eq('guild_id', guildId)
-        .single();
+        .maybeSingle();
     
     if (data && currentNumber > (data.highest_number || 0)) {
         await supabase
@@ -94,6 +100,7 @@ async function resetCounter(guildId, channel, supabase) {
         .eq('guild_id', guildId);
     
     countingCache.delete(guildId);
+    recordPending.add(guildId);
     
     if (settings.announce_reset) {
         const embed = new EmbedBuilder()
@@ -129,14 +136,14 @@ async function setupCountingChannel(message, args, client, supabase) {
     }
     
     // Counting Channel erstellen
-    await supabase.from('counting_channels').insert({
+    await db(supabase.from('counting_channels').insert({
         guild_id: message.guild.id,
         channel_id: channel.id,
         current_number: 1,
         highest_number: 0,
         total_counts: 0,
         enabled: true
-    });
+    }));
     
     countingCache.delete(message.guild.id);
     
@@ -240,7 +247,7 @@ async function showCountingLeaderboard(message, client, supabase) {
     
     const { data } = await supabase
         .from('counting_stats')
-        .select('user_id, total_counts, highest_streak')
+        .select('user_id, total_counts')
         .eq('guild_id', message.guild.id)
         .order('total_counts', { ascending: false })
         .limit(10);
@@ -319,24 +326,18 @@ async function setCountingSetting(message, args, client, supabase) {
     
     switch (action) {
         case 'reset':
-            await supabase
-                .from('counting_settings')
-                .upsert({ guild_id: message.guild.id, reset_on_mistake: value === 'true' || value === 'on' });
+            await saveRow(supabase, 'counting_settings', ['guild_id'], { guild_id: message.guild.id, reset_on_mistake: value === 'true' || value === 'on' });
             break;
             
         case 'punish':
-            await supabase
-                .from('counting_settings')
-                .upsert({ guild_id: message.guild.id, punish_on_mistake: value === 'true' || value === 'on' });
+            await saveRow(supabase, 'counting_settings', ['guild_id'], { guild_id: message.guild.id, punish_on_mistake: value === 'true' || value === 'on' });
             break;
             
         case 'action':
             if (!['timeout', 'kick', 'ban', 'none'].includes(value)) {
                 return message.reply('❌ Invalid action! Use: `timeout`, `kick`, `ban`, or `none`');
             }
-            await supabase
-                .from('counting_settings')
-                .upsert({ guild_id: message.guild.id, punish_action: value });
+            await saveRow(supabase, 'counting_settings', ['guild_id'], { guild_id: message.guild.id, punish_action: value });
             break;
             
         case 'duration':
@@ -344,15 +345,11 @@ async function setCountingSetting(message, args, client, supabase) {
             if (isNaN(duration) || duration < 1 || duration > 60) {
                 return message.reply('❌ Duration must be between 1 and 60 minutes!');
             }
-            await supabase
-                .from('counting_settings')
-                .upsert({ guild_id: message.guild.id, punish_duration: duration });
+            await saveRow(supabase, 'counting_settings', ['guild_id'], { guild_id: message.guild.id, punish_duration: duration });
             break;
             
         case 'announce':
-            await supabase
-                .from('counting_settings')
-                .upsert({ guild_id: message.guild.id, announce_reset: value === 'true' || value === 'on' });
+            await saveRow(supabase, 'counting_settings', ['guild_id'], { guild_id: message.guild.id, announce_reset: value === 'true' || value === 'on' });
             break;
             
         case 'role':
@@ -366,9 +363,7 @@ async function setCountingSetting(message, args, client, supabase) {
             } else {
                 roles.push(role.id);
             }
-            await supabase
-                .from('counting_settings')
-                .upsert({ guild_id: message.guild.id, allowed_roles: roles });
+            await saveRow(supabase, 'counting_settings', ['guild_id'], { guild_id: message.guild.id, allowed_roles: roles });
             break;
             
         default:
@@ -390,19 +385,21 @@ async function setCountingSetting(message, args, client, supabase) {
 }
 
 // ========== COUNTING MESSAGE HANDLER ==========
-async function handleCountingMessage(message, supabase) {
+async function countMessage(message, supabase) {
     if (message.author.bot) return;
     
     const counting = await getCountingChannel(message.guild.id, supabase);
     if (!counting || !counting.enabled) return;
     
     if (message.channel.id !== counting.channel_id) return;
+    // Befehle müssen auch hier funktionieren
+    if (message.content.startsWith(message.client.prefixes.get(message.guild.id) || '!')) return;
     
     const settings = await getCountingSettings(message.guild.id, supabase);
     
     // Check if user has required role
     if (!checkUserPermission(message.member, settings)) {
-        await message.delete();
+        await message.delete().catch(() => {});
         const embed = new EmbedBuilder()
             .setColor(0xED4245)
             .setDescription(`❌ You don't have permission to count in this channel!`)
@@ -412,11 +409,11 @@ async function handleCountingMessage(message, supabase) {
         return;
     }
     
-    const number = parseInt(message.content);
+    const number = /^\d+$/.test(message.content.trim()) ? Number(message.content.trim()) : NaN;
     
     // Check if message is a number
     if (isNaN(number)) {
-        await message.delete();
+        await message.delete().catch(() => {});
         const embed = new EmbedBuilder()
             .setColor(0xED4245)
             .setDescription(`❌ Only numbers are allowed in the counting channel!`)
@@ -428,7 +425,7 @@ async function handleCountingMessage(message, supabase) {
     
     // Check if number is correct
     if (number !== counting.current_number) {
-        await message.delete();
+        await message.delete().catch(() => {});
         
         const embed = new EmbedBuilder()
             .setColor(0xED4245)
@@ -478,7 +475,7 @@ async function handleCountingMessage(message, supabase) {
     
     // Check for double count (same user)
     if (counting.last_user_id === message.author.id) {
-        await message.delete();
+        await message.delete().catch(() => {});
         
         const embed = new EmbedBuilder()
             .setColor(0xED4245)
@@ -527,7 +524,7 @@ async function handleCountingMessage(message, supabase) {
         await message.channel.send({ embeds: [embed] });
     }
     
-    if (wasHighest && currentNum > 1) {
+    if (wasHighest && recordPending.delete(message.guild.id)) {
         const embed = new EmbedBuilder()
             .setColor(0x57F287)
             .setDescription(`🏆 **NEW RECORD!** Highest count reached: **${currentNum}**! 🏆`)
@@ -544,7 +541,7 @@ module.exports = {
     category: 'Counting',
     subCommands: {
         'counting-setup': {
-            aliases: ['csetup', 'counting-set'],
+            aliases: ['csetup'],
             permissions: 'Administrator',
             description: 'Set up the counting channel',
             category: 'Counting',

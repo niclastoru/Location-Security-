@@ -12,15 +12,12 @@
   "dependencies": {
     "@discordjs/voice": "^0.19.0",
     "@supabase/supabase-js": "^2.38.0",
-    "discord-api-types": "^0.37.86",
     "discord.js": "^14.19.0",
     "dotenv": "^16.3.1",
     "ffmpeg-static": "^5.2.0",
     "opusscript": "^0.1.1",
-    "sharp": "^0.33.5",
-    "sharp-apng": "^0.1.5",
-    "ws": "^8.18.0",
-    "yt-search": "^2.10.3"
+    "sharp": "^0.35.6",
+    "ws": "^8.18.0"
   },
   "devDependencies": {
     "nodemon": "^3.0.1"

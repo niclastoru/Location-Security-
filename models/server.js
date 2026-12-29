@@ -3,7 +3,7 @@ const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ChannelType, Events
 } = require('discord.js');
 const { starboardStats, starboardTop, starboardSetup, starboardConfig } = require('./starboard');
-const { embedCreate } = require('./embed');
+const { db } = require('../lib/db');
 
 // ===================== UI =====================
 const COLORS = { success: [0x57F287, '✅'], error: [0xED4245, '❌'], info: [0x5865F2, '🌐'] };
@@ -21,12 +21,6 @@ const fail = (message, body) => reply(message, 'error', 'Error', body);
 const info = (message, title, body) => reply(message, 'info', title, body);
 
 // ===================== HELPER =====================
-async function db(query) {
-    const { data, error } = await query;
-    if (error) throw new Error(error.message);
-    return data;
-}
-
 // löschen + einfügen: funktioniert auch ohne Unique-Constraint
 async function replaceRow(supabase, table, guildId, values) {
     await db(supabase.from(table).delete().eq('guild_id', guildId));
@@ -149,9 +143,9 @@ const subCommands = {
     }),
     'prefix-remove': command('Reset the prefix', ['prefix-delete', 'resetprefix'], (message, args, { supabase }) =>
         setPrefix(message, supabase, '!')),
-    'prefix-view': command('Show the prefix', ['prefix-show', 'showprefix'], showPrefix, undefined),
+    'prefix-view': command('Show the prefix', ['prefix-show', 'showprefix'], showPrefix, null),
 
-    ticketpanel: command('Create a ticket panel', ['ticket-panel', 'ticketsetup'], async (message, args, { supabase }) => {
+    'ticket-panel': command('Create a simple ticket panel', ['ticketsetup'], async (message, args, { supabase }) => {
         const action = args[0]?.toLowerCase();
         const { guild } = message;
 
@@ -184,7 +178,7 @@ const subCommands = {
             return ok(message, 'Ticket Panel', `${panels.length} panel(s) removed.`);
         }
         const list = panels.map(p => `<#${p.channel_id}> → <#${p.category_id}>`).join('\n');
-        return info(message, 'Ticket Panel', `${list || 'No panel yet.'}\n\n\`!ticketpanel create [#channel] [category]\`\n\`!ticketpanel remove\``);
+        return info(message, 'Ticket Panel', `${list || 'No panel yet.'}\n\n\`!ticket-panel create [#channel] [@SupportRole] [category]\`\n\`!ticket-panel remove\``);
     }),
 
     'welcome-add': command('Set a welcome message', ['welcome-set', 'setwelcome'], async (message, args, { supabase }) => {
@@ -257,16 +251,11 @@ const subCommands = {
         return sent ? ok(message, 'Test Sent', `${sent} message(s).`) : fail(message, 'No welcome messages configured.');
     }),
 
-    // Starboard und Embed Builder liegen in ihren eigenen Dateien
+    // die Starboard-Logik liegt in starboard.js
     starboard: command('Setup starboard', ['sb', 'starboard-setup'], async (m, args, ctx) => m.reply(await starboardSetup(m, args, ctx))),
     starboardconfig: command('Configure starboard', ['sbconfig'], async (m, args, ctx) => m.reply(await starboardConfig(m, args, ctx))),
-    starboardstats: command('Starboard stats', ['sbstats', 'sbstat'], async (m, args, ctx) => m.reply(await starboardStats(m, args, ctx)), undefined),
-    starboardtop: command('Top starred messages', ['sbtop', 'sbleaderboard'], async (m, args, ctx) => m.reply(await starboardTop(m, args, ctx)), undefined),
-
-    embed: command('Create custom embeds', ['eb', 'embedbuilder'], (message, args, { client, supabase }) => {
-        if (args[0]?.toLowerCase() === 'create') return embedCreate(message, args.slice(1), client, supabase);
-        return info(message, '🎨 Embed Builder', '`!embed create <name>`\nExample: `!embed create welcome`');
-    }, 'ManageMessages')
+    starboardstats: command('Starboard stats', ['sbstats', 'sbstat'], async (m, args, ctx) => m.reply(await starboardStats(m, args, ctx)), null),
+    starboardtop: command('Top starred messages', ['sbtop', 'sbleaderboard'], async (m, args, ctx) => m.reply(await starboardTop(m, args, ctx)), null)
 };
 
 module.exports = { category: 'Server', subCommands, init };

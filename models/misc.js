@@ -1,117 +1,20 @@
 const { EmbedBuilder } = require('discord.js');
 
-// ⭐ HELPER: Build nice embeds with language support
-async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fields = [], replacements = {}) {
-    const lang = client?.languages?.get(guildId) || 'en';
-    
-    const colors = {
-        success: 0x57F287,
-        error: 0xED4245,
-        info: 0x5865F2,
-        warn: 0xFEE75C,
-        misc: 0x9B59B6,
-        wyr: 0xE67E22
-    };
-    
-    const titles = {
-        en: {
-            afk: 'AFK',
-            already_afk: 'Already AFK',
-            welcome_back: 'Welcome Back!',
-            user_afk: 'is AFK',
-            choose: 'I choose...',
-            color: 'Color',
-            random_color: 'Random Color',
-            invalid_hex: 'Invalid Hex',
-            would_you_rather: 'Would You Rather...',
-            error: 'Error',
-            success: 'Success',
-            info: 'Info',
-            invalid_usage: 'Invalid Usage'
-        }
-    };
-    
-    const descriptions = {
-        en: {
-            afk_set: (user, reason) => `${user} is now AFK!\n**Reason:** ${reason}`,
-            already_afk: 'You are already AFK!',
-            welcome_back: (user, duration) => `${user} is no longer AFK.\n**AFK since:** ${duration}`,
-            user_afk: (user, reason, duration) => `**Reason:** ${reason || 'No reason'}\n**Since:** ${duration}`,
-            choose_options: '!choose Option1, Option2, Option3...',
-            too_few_options: 'Too few options',
-            choose_result: (choice, count) => `**${choice}**\n\nFrom ${count} options`,
-            color_invalid: 'Example: !color FF5733 or #FF5733',
-            color_rgb: (r, g, b) => `**RGB:** ${r}, ${g}, ${b}`,
-            wyr_question: (a, b) => `🅰️ **${a}**\n\n**OR**\n\n🅱️ **${b}**`,
-            wyr_footer: 'React with 🅰️ or 🅱️ to vote!',
-            no_reason: 'No reason given',
-            days: 'day(s)',
-            hours: 'hour(s)',
-            minutes: 'minute(s)'
-        }
-    };
-    
-    const title = titles[lang]?.[titleKey] || titleKey;
-    let description = descriptions[lang]?.[descKey] || descKey;
-    
-    if (typeof description === 'function') {
-        if (Array.isArray(fields)) {
-            description = description(...fields);
-        } else {
-            description = description(fields);
-        }
-    } else {
-        for (const [key, value] of Object.entries(replacements)) {
-            description = description.replace(new RegExp(`{${key}}`, 'g'), value);
-        }
-    }
-    
-    const embed = new EmbedBuilder()
-        .setColor(type === 'wyr' ? 0xE67E22 : type === 'misc' ? 0x9B59B6 : (colors[type] || 0x5865F2))
-        .setAuthor({ name: client?.user?.username || 'Bot', iconURL: client?.user?.displayAvatarURL() });
-    
-    const emoji = type === 'success' ? '✅' : type === 'error' ? '❌' : type === 'warn' ? '⚠️' : type === 'wyr' ? '🤔' : '🎲';
-    embed.setTitle(`${emoji} ${title}`);
-    embed.setDescription(description);
-    
-    if (userId) {
-        const user = await client?.users?.fetch(userId).catch(() => null);
-        if (user) {
-            embed.setFooter({ text: user.tag, iconURL: user.displayAvatarURL({ dynamic: true }) });
-        }
-    }
-    embed.setTimestamp();
-    
-    if (Array.isArray(fields) && fields.length > 0 && fields[0] && typeof fields[0] === 'object') {
-        embed.addFields(fields);
-    }
-    
-    return embed;
-}
-
 // ⭐ Format duration
-function getDuration(since, lang = 'en') {
+function getDuration(since) {
     const diff = Date.now() - since.getTime();
     const minutes = Math.floor(diff / 60000);
     const hours = Math.floor(minutes / 60);
     const days = Math.floor(hours / 24);
     
-    if (lang === 'de') {
-        if (days > 0) return `${days} Tag(en), ${hours % 24} Stunde(n)`;
-        if (hours > 0) return `${hours} Stunde(n), ${minutes % 60} Minute(n)`;
-        return `${minutes} Minute(n)`;
-    } else {
-        if (days > 0) return `${days} day(s), ${hours % 24} hour(s)`;
-        if (hours > 0) return `${hours} hour(s), ${minutes % 60} minute(s)`;
-        return `${minutes} minute(s)`;
-    }
+    if (days > 0) return `${days} day(s), ${hours % 24} hour(s)`;
+    if (hours > 0) return `${hours} hour(s), ${minutes % 60} minute(s)`;
+    return `${minutes} minute(s)`;
 }
 
 // ========== AFK HANDLER ==========
 async function handleAfkReturn(message, supabase) {
     if (message.author.bot || !message.guild) return;
-    
-    const lang = message.client.languages?.get(message.guild.id) || 'en';
     
     // Check if author is AFK
     const { data: authorAfk } = await supabase
@@ -137,7 +40,7 @@ async function handleAfkReturn(message, supabase) {
         } catch {}
         
         const afkTime = new Date(authorAfk.afk_since);
-        const duration = getDuration(afkTime, lang);
+        const duration = getDuration(afkTime);
         
         const embed = new EmbedBuilder()
             .setColor(0x57F287)
@@ -163,7 +66,7 @@ async function handleAfkReturn(message, supabase) {
         
         if (mentionedAfk) {
             const afkTime = new Date(mentionedAfk.afk_since);
-            const duration = getDuration(afkTime, lang);
+            const duration = getDuration(afkTime);
             
             const embed = new EmbedBuilder()
                 .setColor(0x95A5A6)
@@ -172,7 +75,7 @@ async function handleAfkReturn(message, supabase) {
                 .setDescription(`**Reason:** ${mentionedAfk.reason || 'No reason'}\n**Since:** ${duration}`)
                 .setTimestamp();
             
-            message.reply({ embeds: [embed] });
+            await message.reply({ embeds: [embed] });
         }
     }
 }
@@ -188,8 +91,6 @@ module.exports = {
             category: 'Miscellaneous',
             async execute(message, args, { client, supabase }) {
                 const reason = args.join(' ') || 'No reason given';
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 // Check if already AFK
                 const { data: existing } = await supabase
                     .from('afk_users')
@@ -214,7 +115,8 @@ module.exports = {
                 await supabase.from('afk_users').insert({
                     guild_id: message.guild.id,
                     user_id: message.author.id,
-                    reason: reason
+                    reason: reason,
+                    afk_since: new Date().toISOString()
                 });
                 
                 // Change nickname (if possible)
@@ -246,8 +148,6 @@ module.exports = {
             category: 'Miscellaneous',
             async execute(message, args, { client }) {
                 const options = args.join(' ').split(',').map(o => o.trim()).filter(o => o);
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (options.length < 2) {
                     const embed = new EmbedBuilder()
                         .setColor(0xED4245)
@@ -281,8 +181,6 @@ module.exports = {
             category: 'Miscellaneous',
             async execute(message, args, { client }) {
                 let hex = args[0]?.replace('#', '').toUpperCase();
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 // Random color if none provided
                 if (!hex) {
                     hex = Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0');
@@ -329,8 +227,6 @@ module.exports = {
                 const r = parseInt(hex.slice(0, 2), 16);
                 const g = parseInt(hex.slice(2, 4), 16);
                 const b = parseInt(hex.slice(4, 6), 16);
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const embed = new EmbedBuilder()
                     .setColor(parseInt(hex, 16))
                     .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
@@ -351,8 +247,6 @@ module.exports = {
             description: 'Would You Rather question',
             category: 'Miscellaneous',
             async execute(message, args, { client }) {
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const questions = [
                     { a: 'Only eat pizza forever', b: 'Never eat pizza again' },
                     { a: 'Be able to fly', b: 'Be invisible' },

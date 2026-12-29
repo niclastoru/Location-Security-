@@ -1,517 +1,213 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 
-// Game sessions cache
+// Laufende Spiele: ID der Spiel-Nachricht -> Session. So stören sich mehrere Spiele nicht.
 const gameSessions = new Map();
+const SESSION_MS = 10 * 60 * 1000;
 
-// ========== MEMORY CARD GAME ==========
-class MemoryGame {
-    constructor(channel, player1, player2 = null) {
-        this.channel = channel;
-        this.players = [player1];
-        if (player2) this.players.push(player2);
-        this.currentPlayer = 0;
-        this.board = [];
-        this.cardBack = '❓';
-        this.cardValues = ['🐶', '🐱', '🐭', '🐹', '🐰', '🦊', '🐻', '🐼'];
-        this.selectedCard = null;
-        this.waitingForMatch = false;
-        this.scores = this.players.map(() => 0);
-        this.gameOver = false;
-        this.messageId = null;
-        
-        this.initBoard();
+function startSession(messageId, session) {
+    const timer = setTimeout(() => gameSessions.delete(messageId), SESSION_MS);
+    timer.unref();
+    gameSessions.set(messageId, session);
+}
+
+const GREEN = 0x57F287;
+const RED = 0xED4245;
+const YELLOW = 0xFEE75C;
+const BLUE = 0x5865F2;
+
+const baseEmbed = (client, color, title) => new EmbedBuilder()
+    .setColor(color)
+    .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
+    .setTitle(title)
+    .setTimestamp();
+const whisper = (interaction, content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+
+// ========== MEMORY ==========
+const CARDS = ['🐶', '🐱', '🐭', '🐹', '🐰', '🦊', '🐻', '🐼'];
+const SIZE = 4;
+const SHOW_MS = 1500;
+
+function shuffle(cards) {
+    for (let i = cards.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [cards[i], cards[j]] = [cards[j], cards[i]];
     }
-    
-    initBoard() {
-        const usedValues = this.cardValues.slice(0, 8);
-        let cards = [...usedValues, ...usedValues];
-        
-        // Shuffle
-        for (let i = cards.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [cards[i], cards[j]] = [cards[j], cards[i]];
-        }
-        
-        // Create board 4x4
-        for (let i = 0; i < 4; i++) {
-            this.board[i] = [];
-            for (let j = 0; j < 4; j++) {
-                this.board[i][j] = {
-                    value: cards[i * 4 + j],
-                    revealed: false,
-                    matched: false
-                };
-            }
-        }
+    return cards;
+}
+
+const newMemory = userId => ({
+    type: 'memory', userId, cards: shuffle([...CARDS, ...CARDS]), open: [], matched: new Set(), tries: 0
+});
+
+function memoryView(client, session) {
+    const done = session.matched.size === session.cards.length;
+    const embed = baseEmbed(client, done ? GREEN : BLUE, done ? '🎉 Game Over!' : '🎴 Memory Game')
+        .setDescription(`<@${session.userId}>${done ? ' found all pairs!' : ', find all pairs!'}\n`
+            + `**Pairs:** ${session.matched.size / 2}/${CARDS.length} • **Tries:** ${session.tries}`);
+    if (done) return { embeds: [embed], components: [] };
+
+    const rows = [];
+    for (let row = 0; row < SIZE; row++) {
+        rows.push(new ActionRowBuilder().addComponents(...Array.from({ length: SIZE }, (_, col) => {
+            const index = row * SIZE + col;
+            const matched = session.matched.has(index);
+            const visible = matched || session.open.includes(index);
+            return new ButtonBuilder()
+                .setCustomId(`memory_card_${index}`)
+                .setEmoji(visible ? session.cards[index] : '❓')
+                .setStyle(matched ? ButtonStyle.Success : visible ? ButtonStyle.Primary : ButtonStyle.Secondary)
+                .setDisabled(visible);
+        })));
     }
-    
-    getBoardString() {
-        let result = '';
-        for (let i = 0; i < 4; i++) {
-            let row = '';
-            for (let j = 0; j < 4; j++) {
-                const cell = this.board[i][j];
-                if (cell.matched) {
-                    row += '✅ ';
-                } else if (cell.revealed) {
-                    row += `${cell.value} `;
-                } else {
-                    row += `${this.cardBack} `;
-                }
-            }
-            result += row + '\n';
-        }
-        return result;
+    return { embeds: [embed], components: rows };
+}
+
+async function playMemory(message, client) {
+    const session = newMemory(message.author.id);
+    const sent = await message.reply(memoryView(client, session));
+    startSession(sent.id, session);
+}
+
+async function handleMemory(interaction, session) {
+    const index = Number(interaction.customId.split('_')[2]);
+    if (session.open.length === 2 || session.open.includes(index) || session.matched.has(index)) {
+        return interaction.deferUpdate();
     }
-    
-    async handleCard(row, col) {
-        if (this.gameOver) return { error: 'Game is already over!' };
-        if (this.waitingForMatch) return { error: 'Please wait...' };
-        
-        const cell = this.board[row][col];
-        if (cell.matched) return { error: 'This card is already matched!' };
-        if (cell.revealed) return { error: 'This card is already revealed!' };
-        
-        if (this.selectedCard === null) {
-            cell.revealed = true;
-            this.selectedCard = { row, col, value: cell.value };
-            return { success: true, board: this.getBoardString(), firstCard: true };
+    session.open.push(index);
+
+    let mismatch = false;
+    if (session.open.length === 2) {
+        session.tries++;
+        const [first, second] = session.open;
+        if (session.cards[first] === session.cards[second]) {
+            session.matched.add(first).add(second);
+            session.open = [];
         } else {
-            cell.revealed = true;
-            const firstCard = this.selectedCard;
-            this.selectedCard = null;
-            this.waitingForMatch = true;
-            
-            const isMatch = firstCard.value === cell.value;
-            
-            if (isMatch) {
-                this.board[firstCard.row][firstCard.col].matched = true;
-                this.board[row][col].matched = true;
-                this.scores[this.currentPlayer]++;
-                
-                this.board[firstCard.row][firstCard.col].revealed = false;
-                this.board[row][col].revealed = false;
-                
-                const result = {
-                    success: true,
-                    match: true,
-                    player: this.players[this.currentPlayer],
-                    score: this.scores[this.currentPlayer],
-                    board: this.getBoardString()
-                };
-                
-                this.waitingForMatch = false;
-                
-                const allMatched = this.board.every(row => row.every(cell => cell.matched));
-                if (allMatched) {
-                    this.gameOver = true;
-                    result.gameOver = true;
-                    result.winner = this.scores[0] > (this.scores[1] || 0) ? this.players[0] : 
-                                   (this.scores[1] && this.scores[1] > this.scores[0]) ? this.players[1] : null;
-                }
-                
-                return result;
-            } else {
-                const result = {
-                    success: true,
-                    match: false,
-                    board: this.getBoardString(),
-                    firstCardValue: firstCard.value,
-                    secondCardValue: cell.value
-                };
-                
-                setTimeout(() => {
-                    this.board[firstCard.row][firstCard.col].revealed = false;
-                    this.board[row][col].revealed = false;
-                    this.waitingForMatch = false;
-                    
-                    if (this.players.length > 1) {
-                        this.currentPlayer = (this.currentPlayer + 1) % this.players.length;
-                    }
-                }, 1500);
-                
-                return result;
-            }
+            mismatch = true;
+        }
+    }
+    if (session.matched.size === session.cards.length) gameSessions.delete(interaction.message.id);
+
+    try {
+        await interaction.update(memoryView(interaction.client, session));
+    } finally {
+        // beide Karten kurz zeigen, dann wieder zudecken
+        if (mismatch) {
+            setTimeout(() => {
+                session.open = [];
+                interaction.message.edit(memoryView(interaction.client, session))
+                    .catch(error => console.error('Memory:', error.message));
+            }, SHOW_MS);
         }
     }
 }
 
-// ========== ROCK PAPER SCISSORS (Gegen Bot) ==========
+// ========== ROCK PAPER SCISSORS ==========
+const RPS = {
+    rock: { emoji: '🪨', label: 'Rock', beats: 'scissors' },
+    paper: { emoji: '📄', label: 'Paper', beats: 'rock' },
+    scissors: { emoji: '✂️', label: 'Scissors', beats: 'paper' }
+};
+const rpsText = choice => `${RPS[choice].emoji} ${RPS[choice].label}`;
+const rpsRow = () => new ActionRowBuilder().addComponents(...Object.entries(RPS).map(([key, { emoji, label }]) =>
+    new ButtonBuilder().setCustomId(`rps_${key}`).setLabel(label).setStyle(ButtonStyle.Secondary).setEmoji(emoji)));
+
 async function playRPS(message, args, client) {
     const opponent = message.mentions.users.first();
-    
-    if (opponent && opponent.id !== message.author.id) {
-        // Duel mode - 2 players
-        const embed = new EmbedBuilder()
-            .setColor(0x5865F2)
-            .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-            .setTitle(`🎮 Rock Paper Scissors Duel`)
-            .setDescription(`${message.author} challenges ${opponent} to a duel!\n\nClick a button to choose your move.`)
-            .setFooter({ text: `${message.author.username} vs ${opponent.username}` })
-            .setTimestamp();
-        
-        const row = new ActionRowBuilder()
-            .addComponents(
-                new ButtonBuilder().setCustomId('rps_rock').setLabel('Rock').setStyle(ButtonStyle.Secondary).setEmoji('🪨'),
-                new ButtonBuilder().setCustomId('rps_paper').setLabel('Paper').setStyle(ButtonStyle.Secondary).setEmoji('📄'),
-                new ButtonBuilder().setCustomId('rps_scissors').setLabel('Scissors').setStyle(ButtonStyle.Secondary).setEmoji('✂️')
-            );
-        
-        const msg = await message.reply({ embeds: [embed], components: [row] });
-        
-        const sessionId = `rps_duel_${Date.now()}`;
-        gameSessions.set(sessionId, {
-            type: 'rps_duel',
-            players: [message.author.id, opponent.id],
-            choices: {},
-            messageId: msg.id,
-            channelId: message.channel.id,
-            challenger: message.author.id,
-            opponent: opponent.id
-        });
-        return;
+    const isDuel = opponent && opponent.id !== message.author.id && !opponent.bot;
+    const embed = baseEmbed(client, BLUE, `🎮 Rock Paper Scissors ${isDuel ? 'Duel' : 'vs Bot'}`)
+        .setDescription(isDuel
+            ? `${message.author} challenges ${opponent} to a duel!\n\nClick a button to choose your move.`
+            : `${message.author}, choose your move!`);
+    const sent = await message.reply({ embeds: [embed], components: [rpsRow()] });
+    startSession(sent.id, {
+        type: 'rps',
+        players: isDuel ? [message.author, opponent] : [message.author, client.user],
+        choices: {}
+    });
+}
+
+async function handleRPS(interaction, session) {
+    const choice = interaction.customId.replace('rps_', '');
+    const { players, choices } = session;
+    if (!RPS[choice]) return interaction.deferUpdate();
+    if (choices[interaction.user.id]) return whisper(interaction, '❌ You already chose.');
+    choices[interaction.user.id] = choice;
+
+    const bot = interaction.client.user;
+    if (players[1].id === bot.id) {
+        const options = Object.keys(RPS);
+        choices[bot.id] = options[Math.floor(Math.random() * options.length)];
     }
-    
-    // Single player vs Bot
-    const embed = new EmbedBuilder()
-        .setColor(0x5865F2)
-        .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-        .setTitle(`🎮 Rock Paper Scissors vs Bot`)
-        .setDescription(`${message.author}, choose your move!`)
-        .setTimestamp();
-    
-    const row = new ActionRowBuilder()
-        .addComponents(
-            new ButtonBuilder().setCustomId('rps_single_rock').setLabel('Rock').setStyle(ButtonStyle.Secondary).setEmoji('🪨'),
-            new ButtonBuilder().setCustomId('rps_single_paper').setLabel('Paper').setStyle(ButtonStyle.Secondary).setEmoji('📄'),
-            new ButtonBuilder().setCustomId('rps_single_scissors').setLabel('Scissors').setStyle(ButtonStyle.Secondary).setEmoji('✂️')
-        );
-    
-    const msg = await message.reply({ embeds: [embed], components: [row] });
-    
-    const sessionId = `rps_single_${Date.now()}`;
-    gameSessions.set(sessionId, {
-        type: 'rps_single',
-        userId: message.author.id,
-        messageId: msg.id,
-        channelId: message.channel.id
+    const [first, second] = players.map(player => choices[player.id]);
+    if (!first || !second) return whisper(interaction, `✅ You chose ${rpsText(choice)}! Waiting for opponent...`);
+
+    gameSessions.delete(interaction.message.id);
+    const winner = first === second ? null : RPS[first].beats === second ? players[0] : players[1];
+    await interaction.update({
+        embeds: [baseEmbed(interaction.client, winner ? GREEN : YELLOW, '🎮 Rock Paper Scissors').addFields(
+            { name: players[0].username, value: rpsText(first), inline: true },
+            { name: players[1].username, value: rpsText(second), inline: true },
+            { name: 'Result', value: winner ? `${winner.username} wins! 🎉` : "It's a tie! 🤝", inline: true }
+        )],
+        components: []
     });
 }
 
 // ========== PP DUEL ==========
 async function playPPDuel(message, args, client) {
     const opponent = message.mentions.users.first();
-    
-    if (!opponent) {
-        const embed = new EmbedBuilder()
-            .setColor(0xED4245)
-            .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-            .setTitle(`🍆 PP Duel`)
-            .setDescription(`Usage: \`!ppduel @user\``)
-            .setTimestamp();
-        return message.reply({ embeds: [embed] });
+    const problem = !opponent ? `Usage: \`${client.prefixes?.get(message.guild.id) || '!'}ppduel @user\``
+        : opponent.id === message.author.id ? '❌ You cannot duel yourself!'
+            : opponent.bot ? '❌ Bots cannot accept a duel.' : null;
+    if (problem) {
+        return message.reply({ embeds: [baseEmbed(client, RED, '🍆 PP Duel').setDescription(problem)] });
     }
-    
-    if (opponent.id === message.author.id) {
-        const embed = new EmbedBuilder()
-            .setColor(0xED4245)
-            .setDescription(`❌ You cannot duel yourself! That's weird...`)
-            .setTimestamp();
-        return message.reply({ embeds: [embed] });
-    }
-    
-    const embed = new EmbedBuilder()
-        .setColor(0x5865F2)
-        .setAuthor({ name: client.user.username, iconURL: client.user.displayAvatarURL() })
-        .setTitle(`🍆 PP DUEL!`)
+
+    const embed = baseEmbed(client, BLUE, '🍆 PP DUEL!')
         .setDescription(`${opponent}, you have been challenged to a PP Duel by ${message.author}!\n\nClick **Accept** to see who has the bigger PP!`)
-        .setFooter({ text: "Don't be scared!" })
-        .setTimestamp();
-    
-    const row = new ActionRowBuilder()
-        .addComponents(
-            new ButtonBuilder().setCustomId(`pp_accept_${message.author.id}`).setLabel('Accept Duel').setStyle(ButtonStyle.Success).setEmoji('⚔️'),
-            new ButtonBuilder().setCustomId('pp_decline').setLabel('Decline').setStyle(ButtonStyle.Danger).setEmoji('🏳️')
-        );
-    
-    const msg = await message.reply({ embeds: [embed], components: [row] });
-    
-    const sessionId = `ppduel_${Date.now()}`;
-    gameSessions.set(sessionId, {
-        type: 'ppduel',
-        challenger: message.author.id,
-        opponent: opponent.id,
-        messageId: msg.id,
-        channelId: message.channel.id
+        .setFooter({ text: "Don't be scared!" });
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('pp_accept').setLabel('Accept Duel').setStyle(ButtonStyle.Success).setEmoji('⚔️'),
+        new ButtonBuilder().setCustomId('pp_decline').setLabel('Decline').setStyle(ButtonStyle.Danger).setEmoji('🏳️')
+    );
+    const sent = await message.reply({ embeds: [embed], components: [row] });
+    startSession(sent.id, { type: 'pp', players: [message.author, opponent] });
+}
+
+async function handlePP(interaction, session) {
+    const [challenger, opponent] = session.players;
+    if (interaction.user.id !== opponent.id) return whisper(interaction, `❌ Only ${opponent} can answer this duel.`);
+    gameSessions.delete(interaction.message.id);
+
+    if (interaction.customId === 'pp_decline') {
+        return interaction.update({
+            embeds: [new EmbedBuilder().setColor(RED).setDescription(`❌ ${opponent} declined the PP Duel!`).setTimestamp()],
+            components: []
+        });
+    }
+    const sizes = [Math.floor(Math.random() * 21), Math.floor(Math.random() * 21)];
+    const winner = sizes[0] === sizes[1] ? null : sizes[0] > sizes[1] ? challenger : opponent;
+    await interaction.update({
+        embeds: [baseEmbed(interaction.client, winner ? GREEN : YELLOW, '🍆 PP DUEL RESULTS! 🍆')
+            .setDescription(`${challenger} vs ${opponent}`)
+            .addFields(session.players.map((player, i) => ({
+                name: `${player.username}'s PP`, value: `${sizes[i]}cm\n\`8${'='.repeat(sizes[i])}>\``, inline: true
+            })))
+            .setFooter({ text: winner ? `🏆 WINNER: ${winner.username}! 🏆` : "It's a tie! Both are equally... average." })],
+        components: []
     });
 }
 
-// ========== HANDLE ALL GAME BUTTONS ==========
-async function handleGameButtons(interaction, client, supabase) {
-    const customId = interaction.customId;
-    
-    // ========== MEMORY GAME ==========
-    if (customId.startsWith('memory_')) {
-        if (customId === 'memory_accept') {
-            // Accept duel - to be implemented
-            await interaction.reply({ content: 'Memory duel coming soon!', ephemeral: true });
-            return;
-        }
-        
-        if (customId === 'memory_decline') {
-            await interaction.reply({ content: 'You declined the memory duel.', ephemeral: true });
-            return;
-        }
-        
-        if (customId.startsWith('memory_card_')) {
-            const parts = customId.split('_');
-            const row = parseInt(parts[2]);
-            const col = parseInt(parts[3]);
-            
-            // Find active memory game
-            for (const [sessionId, session] of gameSessions) {
-                if (session.type === 'memory_single' && session.userId === interaction.user.id) {
-                    const result = await session.game.handleCard(row, col);
-                    
-                    if (result.error) {
-                        return interaction.reply({ content: result.error, ephemeral: true });
-                    }
-                    
-                    if (result.gameOver) {
-                        const embed = new EmbedBuilder()
-                            .setColor(0x57F287)
-                            .setTitle(`🎉 Game Over! 🎉`)
-                            .setDescription(`You scored **${result.score}** pairs!\n${result.winner ? `🏆 Winner: ${result.winner.username || result.winner}!` : '🤝 It\'s a tie!'}`)
-                            .setTimestamp();
-                        
-                        await interaction.update({ embeds: [embed], components: [] });
-                        gameSessions.delete(sessionId);
-                    } else if (result.match) {
-                        const embed = new EmbedBuilder()
-                            .setColor(0x57F287)
-                            .setDescription(`✅ Match found! +1 point\n**Score: ${result.score}**`)
-                            .setTimestamp();
-                        
-                        await interaction.reply({ embeds: [embed], ephemeral: true });
-                        
-                        const newEmbed = new EmbedBuilder()
-                            .setColor(0x57F287)
-                            .setTitle(`🎴 Memory Game`)
-                            .setDescription(`**${interaction.user.username}'s turn**\n\n${result.board}\n\nScore: ${result.score}`)
-                            .setTimestamp();
-                        
-                        await interaction.message.edit({ embeds: [newEmbed] });
-                    } else {
-                        await interaction.reply({ content: `❌ No match! The cards were ${result.firstCardValue} and ${result.secondCardValue}.`, ephemeral: true });
-                        
-                        setTimeout(async () => {
-                            const newEmbed = new EmbedBuilder()
-                                .setColor(0x57F287)
-                                .setTitle(`🎴 Memory Game`)
-                                .setDescription(`**${interaction.user.username}'s turn**\n\n${result.board}\n\nScore: ${session.game.scores[0]}`)
-                                .setTimestamp();
-                            
-                            await interaction.message.edit({ embeds: [newEmbed] });
-                        }, 1500);
-                    }
-                    return;
-                }
-            }
-            
-            return interaction.reply({ content: '❌ Game session expired! Start a new game with `!memory`.', ephemeral: true });
-        }
-    }
-    
-    // ========== RPS BUTTONS ==========
-    if (customId.startsWith('rps_')) {
-        const choiceMap = { rock: '🪨 Rock', paper: '📄 Paper', scissors: '✂️ Scissors' };
-        let userChoice, botChoice, result, color, winnerText;
-        
-        // Single player vs Bot
-        if (customId.startsWith('rps_single_')) {
-            const choice = customId.replace('rps_single_', '');
-            userChoice = choiceMap[choice];
-            const choices = ['rock', 'paper', 'scissors'];
-            const botChoiceKey = choices[Math.floor(Math.random() * 3)];
-            botChoice = choiceMap[botChoiceKey];
-            
-            if (choice === botChoiceKey) {
-                result = "It's a tie! 🤝";
-                color = 0xFEE75C;
-                winnerText = "Tie!";
-            } else if (
-                (choice === 'rock' && botChoiceKey === 'scissors') ||
-                (choice === 'paper' && botChoiceKey === 'rock') ||
-                (choice === 'scissors' && botChoiceKey === 'paper')
-            ) {
-                result = "You win! 🎉";
-                color = 0x57F287;
-                winnerText = `${interaction.user.username} wins!`;
-            } else {
-                result = "You lose! 😭";
-                color = 0xED4245;
-                winnerText = "Bot wins!";
-            }
-            
-            const embed = new EmbedBuilder()
-                .setColor(color)
-                .setAuthor({ name: interaction.client.user.username, iconURL: interaction.client.user.displayAvatarURL() })
-                .setTitle(`🎮 Rock Paper Scissors`)
-                .addFields([
-                    { name: 'You', value: userChoice, inline: true },
-                    { name: 'Bot', value: botChoice, inline: true },
-                    { name: 'Result', value: result, inline: true }
-                ])
-                .setFooter({ text: winnerText })
-                .setTimestamp();
-            
-            await interaction.update({ embeds: [embed], components: [] });
-            
-            // Remove session
-            for (const [sid, session] of gameSessions) {
-                if (session.type === 'rps_single' && session.userId === interaction.user.id) {
-                    gameSessions.delete(sid);
-                    break;
-                }
-            }
-            return;
-        }
-        
-        // Duel mode - 2 players
-        if (customId.startsWith('rps_') && !customId.includes('single')) {
-            const choice = customId.replace('rps_', '');
-            userChoice = choiceMap[choice];
-            
-            // Find active duel session
-            for (const [sessionId, session] of gameSessions) {
-                if (session.type === 'rps_duel' && session.players.includes(interaction.user.id)) {
-                    session.choices[interaction.user.id] = userChoice;
-                    await interaction.reply({ content: `✅ You chose ${userChoice}! Waiting for opponent...`, ephemeral: true });
-                    
-                    if (Object.keys(session.choices).length === 2) {
-                        const player1Choice = session.choices[session.players[0]];
-                        const player2Choice = session.choices[session.players[1]];
-                        const player1 = await interaction.client.users.fetch(session.players[0]);
-                        const player2 = await interaction.client.users.fetch(session.players[1]);
-                        
-                        let resultEmbed;
-                        if (player1Choice === player2Choice) {
-                            resultEmbed = new EmbedBuilder()
-                                .setColor(0xFEE75C)
-                                .setTitle(`🎮 Rock Paper Scissors Duel`)
-                                .addFields([
-                                    { name: player1.username, value: player1Choice, inline: true },
-                                    { name: player2.username, value: player2Choice, inline: true },
-                                    { name: 'Result', value: "It's a tie! 🤝", inline: true }
-                                ])
-                                .setFooter({ text: "No winner!" })
-                                .setTimestamp();
-                        } else if (
-                            (player1Choice === '🪨 Rock' && player2Choice === '✂️ Scissors') ||
-                            (player1Choice === '📄 Paper' && player2Choice === '🪨 Rock') ||
-                            (player1Choice === '✂️ Scissors' && player2Choice === '📄 Paper')
-                        ) {
-                            resultEmbed = new EmbedBuilder()
-                                .setColor(0x57F287)
-                                .setTitle(`🎮 Rock Paper Scissors Duel`)
-                                .addFields([
-                                    { name: player1.username, value: player1Choice, inline: true },
-                                    { name: player2.username, value: player2Choice, inline: true },
-                                    { name: 'Result', value: `${player1.username} wins! 🎉`, inline: true }
-                                ])
-                                .setFooter({ text: `🏆 Winner: ${player1.username}` })
-                                .setTimestamp();
-                        } else {
-                            resultEmbed = new EmbedBuilder()
-                                .setColor(0x57F287)
-                                .setTitle(`🎮 Rock Paper Scissors Duel`)
-                                .addFields([
-                                    { name: player1.username, value: player1Choice, inline: true },
-                                    { name: player2.username, value: player2Choice, inline: true },
-                                    { name: 'Result', value: `${player2.username} wins! 🎉`, inline: true }
-                                ])
-                                .setFooter({ text: `🏆 Winner: ${player2.username}` })
-                                .setTimestamp();
-                        }
-                        
-                        const channel = await interaction.client.channels.fetch(session.channelId);
-                        const msg = await channel.messages.fetch(session.messageId);
-                        await msg.edit({ embeds: [resultEmbed], components: [] });
-                        
-                        gameSessions.delete(sessionId);
-                    }
-                    return;
-                }
-            }
-        }
-    }
-    
-    // ========== PP DUEL BUTTONS ==========
-    if (customId.startsWith('pp_')) {
-        if (customId.startsWith('pp_accept_')) {
-            const challengerId = customId.split('_')[2];
-            
-            for (const [sessionId, session] of gameSessions) {
-                if (session.type === 'ppduel' && session.challenger === challengerId && session.opponent === interaction.user.id) {
-                    // Generate random PP sizes
-                    const challengerSize = Math.floor(Math.random() * 21);
-                    const opponentSize = Math.floor(Math.random() * 21);
-                    
-                    const challenger = await interaction.client.users.fetch(session.challenger);
-                    const opponent = interaction.user;
-                    
-                    const winner = challengerSize > opponentSize ? challenger : opponentSize > challengerSize ? opponent : null;
-                    
-                    const embed = new EmbedBuilder()
-                        .setColor(winner ? 0x57F287 : 0xFEE75C)
-                        .setAuthor({ name: interaction.client.user.username, iconURL: interaction.client.user.displayAvatarURL() })
-                        .setTitle(`🍆 PP DUEL RESULTS! 🍆`)
-                        .setDescription(`${challenger} vs ${opponent}`)
-                        .addFields([
-                            { name: `${challenger.username}'s PP`, value: `${challengerSize}cm\n\`${'='.repeat(Math.min(challengerSize, 20))}>\``, inline: true },
-                            { name: `${opponent.username}'s PP`, value: `${opponentSize}cm\n\`${'='.repeat(Math.min(opponentSize, 20))}>\``, inline: true }
-                        ])
-                        .setFooter({ text: winner ? `🏆 WINNER: ${winner.username}! 🏆` : "It's a tie! Both are equally... average." })
-                        .setTimestamp();
-                    
-                    const channel = await interaction.client.channels.fetch(session.channelId);
-                    const msg = await channel.messages.fetch(session.messageId);
-                    await msg.edit({ embeds: [embed], components: [] });
-                    
-                    await interaction.reply({ content: '🍆 Duel completed! Check the results above!', ephemeral: true });
-                    
-                    gameSessions.delete(sessionId);
-                    return;
-                }
-            }
-            
-            return interaction.reply({ content: '❌ Duel expired! Start a new one with `!ppduel @user`.', ephemeral: true });
-        }
-        
-        if (customId === 'pp_decline') {
-            for (const [sessionId, session] of gameSessions) {
-                if (session.type === 'ppduel' && session.opponent === interaction.user.id) {
-                    const embed = new EmbedBuilder()
-                        .setColor(0xED4245)
-                        .setDescription(`❌ ${interaction.user} declined the PP Duel!`)
-                        .setTimestamp();
-                    
-                    const channel = await interaction.client.channels.fetch(session.channelId);
-                    const msg = await channel.messages.fetch(session.messageId);
-                    await msg.edit({ embeds: [embed], components: [] });
-                    
-                    await interaction.reply({ content: 'You declined the duel.', ephemeral: true });
-                    gameSessions.delete(sessionId);
-                    return;
-                }
-            }
-        }
-    }
+// ========== ALLE SPIEL-BUTTONS ==========
+const handlers = { memory: handleMemory, rps: handleRPS, pp: handlePP };
+
+async function handleGameButtons(interaction) {
+    const session = gameSessions.get(interaction.message.id);
+    if (!session) return whisper(interaction, '❌ This game has expired. Start a new one!');
+    const isPlayer = session.userId === interaction.user.id || session.players?.some(p => p.id === interaction.user.id);
+    if (!isPlayer) return whisper(interaction, '❌ This is not your game.');
+    return handlers[session.type](interaction, session);
 }
 
-module.exports = {
-    playRPS,
-    playPPDuel,
-    MemoryGame,
-    handleGameButtons
-};
+module.exports = { playMemory, playRPS, playPPDuel, handleGameButtons };

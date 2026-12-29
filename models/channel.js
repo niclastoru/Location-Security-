@@ -1,11 +1,11 @@
  const { EmbedBuilder, ChannelType } = require('discord.js');
 
 // Helper: Build embed
-async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fields = [], replacements = {}) {
+async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fields = []) {
     const embed = new EmbedBuilder()
         .setColor(type === 'success' ? 0x57F287 : type === 'error' ? 0xED4245 : 0x5865F2)
         .setAuthor({ name: client.user?.username || 'Bot', iconURL: client.user?.displayAvatarURL() })
-        .setTitle(type === 'success' ? '✅ ' : type === 'error' ? '❌ ' : 'ℹ️ ')
+        .setTitle((type === 'success' ? '✅ ' : type === 'error' ? '❌ ' : type === 'warn' ? '⚠️ ' : 'ℹ️ ') + titleKey)
         .setDescription(descKey)
         .setTimestamp();
     
@@ -45,7 +45,7 @@ module.exports = {
                 if (!targetChannel && args[0]) {
                     // Try to get by name
                     targetChannel = message.guild.channels.cache.find(c => 
-                        c.name.toLowerCase() === args[0].toLowerCase()
+                        c.name.toLowerCase() === args.join(' ').replace(/^"|"$/g, '').toLowerCase()
                     );
                 }
                 
@@ -120,9 +120,11 @@ module.exports = {
                         await confirmMsg.edit({ embeds: [cancelEmbed] });
                     }
                 } catch (error) {
+                    // awaitMessages liefert bei Ablauf eine Collection, alles andere ist ein echter Fehler
+                    const timedOut = !(error instanceof Error);
                     const timeoutEmbed = await buildEmbed(
-                        client, message.guild.id, message.author.id, 'info',
-                        'Timeout', 'Channel deletion cancelled (timeout).'
+                        client, message.guild.id, message.author.id, timedOut ? 'info' : 'error',
+                        timedOut ? 'Timeout' : 'Error', timedOut ? 'Channel deletion cancelled (timeout).' : `Could not delete: ${error.message}`
                     );
                     await confirmMsg.edit({ embeds: [timeoutEmbed] });
                 }
@@ -145,7 +147,7 @@ module.exports = {
                 
                 if (!targetCategory && args[0]) {
                     targetCategory = message.guild.channels.cache.find(c => 
-                        c.name.toLowerCase() === args[0].toLowerCase() && c.type === ChannelType.GuildCategory
+                        c.name.toLowerCase() === args.join(' ').replace(/^"|"$/g, '').toLowerCase() && c.type === ChannelType.GuildCategory
                     );
                 }
                 
@@ -171,7 +173,7 @@ module.exports = {
                 
                 const confirmEmbed = await buildEmbed(
                     client, message.guild.id, message.author.id, 'warn',
-                    '⚠️ Confirm Category Deletion', `Are you sure you want to delete category **${targetCategory.name}**?\n\n**Channels that will be deleted:**\n${channelList}\n\n⚠️ **This will delete ALL channels inside this category!**\n\nType **\`confirm\`** within 15 seconds to proceed.`
+                    'Confirm Category Deletion', `Are you sure you want to delete category **${targetCategory.name}**?\n\n**Channels that will be deleted:**\n${channelList}\n\n⚠️ **This will delete ALL channels inside this category!**\n\nType **\`confirm\`** within 15 seconds to proceed.`
                 );
                 
                 const confirmMsg = await message.reply({ embeds: [confirmEmbed] });
@@ -214,9 +216,11 @@ module.exports = {
                         await confirmMsg.edit({ embeds: [cancelEmbed] });
                     }
                 } catch (error) {
+                    // awaitMessages liefert bei Ablauf eine Collection, alles andere ist ein echter Fehler
+                    const timedOut = !(error instanceof Error);
                     const timeoutEmbed = await buildEmbed(
-                        client, message.guild.id, message.author.id, 'info',
-                        'Timeout', 'Category deletion cancelled (timeout).'
+                        client, message.guild.id, message.author.id, timedOut ? 'info' : 'error',
+                        timedOut ? 'Timeout' : 'Error', timedOut ? 'Category deletion cancelled (timeout).' : `Could not delete: ${error.message}`
                     );
                     await confirmMsg.edit({ embeds: [timeoutEmbed] });
                 }
@@ -225,11 +229,11 @@ module.exports = {
         
         // ========== CHANNEL INFO (cinfo) ==========
         cinfo: {
-            aliases: ['channelinfo', 'channelinfo'],
+            aliases: ['channelinfo'],
             description: 'Shows information about a channel',
             category: 'Server',
             async execute(message, args, { client }) {
-                let targetChannel = message.mentions.channels.first() || message.channel;
+                let targetChannel = message.mentions.channels.first();
                 
                 if (args[0] && !targetChannel) {
                     targetChannel = message.guild.channels.cache.get(args[0]);
@@ -237,9 +241,11 @@ module.exports = {
                 
                 if (args[0] && !targetChannel) {
                     targetChannel = message.guild.channels.cache.find(c => 
-                        c.name.toLowerCase() === args[0].toLowerCase()
+                        c.name.toLowerCase() === args.join(' ').replace(/^"|"$/g, '').toLowerCase()
                     );
                 }
+                
+                targetChannel ||= message.channel;
                 
                 const channelType = targetChannel.type === ChannelType.GuildText ? '📝 Text Channel' : 
                                    targetChannel.type === ChannelType.GuildVoice ? '🎤 Voice Channel' : 

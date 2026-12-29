@@ -1,4 +1,5 @@
-const { EmbedBuilder, PermissionsBitField } = require('discord.js');
+const { db, saveRow } = require('../lib/db');
+const { EmbedBuilder } = require('discord.js');
 
 // ⭐ Developer only - dev.js
 // Developer IDs (deine Discord User IDs)
@@ -13,6 +14,7 @@ function isDeveloper(userId) {
 }
 
 module.exports = {
+    isDeveloper,
     category: 'Developer',
     subCommands: {
         
@@ -56,7 +58,7 @@ module.exports = {
         
         // ========== BROADCAST (OHNE FOOTER) ==========
         broadcast: {
-            aliases: ['bc', 'massdm'],
+            aliases: ['bc'],
             description: 'Send broadcast DM to all server members',
             category: 'Developer',
             async execute(message, args, { client }) {
@@ -88,7 +90,7 @@ module.exports = {
                     return message.reply({ embeds: [createErrorEmbed(client, 'Cancelled', 'Broadcast cancelled (timeout).')] });
                 }
                 
-                const members = message.guild.members.cache.filter(m => !m.user.bot);
+                const members = (await message.guild.members.fetch()).filter(m => !m.user.bot);
                 let success = 0, fail = 0;
                 
                 const statusMsg = await message.reply({ embeds: [createInfoEmbed(client, 'Sending Broadcast...', `Sending to ${members.size} members...`)] });
@@ -101,7 +103,7 @@ module.exports = {
                     .setDescription(broadcastMessage)
                     .setTimestamp();  // Nur Zeit, kein Footer!
                 
-                for (const [id, member] of members) {
+                for (const member of members.values()) {
                     try {
                         await member.send({ embeds: [dmEmbed] });
                         success++;
@@ -143,8 +145,8 @@ module.exports = {
         
         // ========== RELOAD COMMAND ==========
         reload: {
-            aliases: ['r', 'reloadcmd'],
-            description: 'Reload a command file',
+            aliases: ['reloadcmd'],
+            description: 'Reload a command file from models/',
             category: 'Developer',
             async execute(message, args, { client }) {
                 if (!isDeveloper(message.author.id)) {
@@ -153,13 +155,31 @@ module.exports = {
                 
                 const commandName = args[0]?.toLowerCase();
                 if (!commandName) {
-                    return message.reply({ embeds: [createErrorEmbed(client, 'Missing Command', 'Usage: `!reload <command_name>`')] });
+                    return message.reply({ embeds: [createErrorEmbed(client, 'Missing Command', 'Usage: `!reload <file>` (e.g. `role`)')] });
                 }
                 
                 try {
-                    delete require.cache[require.resolve(`./${commandName}`)];
-                    const newCommand = require(`./${commandName}`);
-                    client.commands.set(commandName, newCommand);
+                    // nur Dateien aus diesem Ordner, keine Pfade
+                    if (!/^[a-z_]+$/.test(commandName)) throw new Error('Invalid file name.');
+                    const file = require.resolve(`./${commandName}`);
+                    const isReloadable = mod => Object.keys(mod).every(k => ['category', 'subCommands'].includes(k));
+                    // Dateien mit Events oder eigenem Zustand würden sonst doppelt laufen
+                    if (!isReloadable(require(file))) throw new Error('This file needs a bot restart.');
+                    const old = require.cache[file];
+                    delete require.cache[file];
+                    let fresh;
+                    try {
+                        fresh = require(file);
+                    } catch (error) {
+                        require.cache[file] = old;
+                        throw error;
+                    }
+                    for (const [key, command] of client.commands) {
+                        if (Object.values(old.exports.subCommands).includes(command)) client.commands.delete(key);
+                    }
+                    for (const [name, command] of Object.entries(fresh.subCommands)) {
+                        for (const key of [name, ...(command.aliases || [])]) client.commands.set(key, command);
+                    }
                     
                     return message.reply({ embeds: [createSuccessEmbed(client, 'Command Reloaded', `Successfully reloaded **${commandName}**`)] });
                 } catch (error) {
@@ -192,8 +212,8 @@ module.exports = {
         },
         
         // ========== LEAVE SERVER ==========
-        leave: {
-            aliases: ['leaveguild', 'leave server'],
+        leaveguild: {
+            aliases: ['leaveserver'],
             description: 'Make the bot leave a server',
             category: 'Developer',
             async execute(message, args, { client }) {
@@ -203,7 +223,7 @@ module.exports = {
                 
                 const guildId = args[0];
                 if (!guildId) {
-                    return message.reply({ embeds: [createErrorEmbed(client, 'Missing Server ID', 'Usage: `!leave <server_id>`\nUse `!servers` to see all server IDs.')] });
+                    return message.reply({ embeds: [createErrorEmbed(client, 'Missing Server ID', 'Usage: `!leaveguild <server_id>`\nUse `!servers` to see all server IDs.')] });
                 }
                 
                 const guild = client.guilds.cache.get(guildId);
@@ -232,7 +252,7 @@ module.exports = {
         
         // ========== BOT STATS ==========
         botstats: {
-            aliases: ['stats', 'botinfo'],
+            aliases: [],
             description: 'Show detailed bot statistics',
             category: 'Developer',
             async execute(message, args, { client }) {
@@ -279,34 +299,36 @@ module.exports = {
                 const userId = args[1];
                 const reason = args.slice(2).join(' ') || 'No reason provided';
                 
-                if (!action || !userId) {
-                    return message.reply({ embeds: [createErrorEmbed(client, 'Missing Parameters', 'Usage: `!blacklist <add/remove> <user_id> [reason]`')] });
+                if (action !== 'list' && (!['add', 'remove'].includes(action) || !/^\d{17,20}$/.test(userId || ''))) {
+                    return message.reply({ embeds: [createErrorEmbed(client, 'Missing Parameters', 'Usage: `!blacklist <add/remove> <user_id> [reason]` or `!blacklist list`')] });
                 }
                 
                 if (action === 'add') {
-                    await supabase.from('blacklist').upsert({
+                    await saveRow(supabase, 'blacklist', ['user_id'], {
                         user_id: userId,
                         reason: reason,
                         blacklisted_by: message.author.id,
                         blacklisted_at: new Date().toISOString()
                     });
                     
+                    client.blacklist.add(userId);
                     return message.reply({ embeds: [createSuccessEmbed(client, 'User Blacklisted', `User \`${userId}\` has been blacklisted.\n**Reason:** ${reason}`)] });
                 }
                 
                 if (action === 'remove') {
-                    await supabase.from('blacklist').delete().eq('user_id', userId);
+                    await db(supabase.from('blacklist').delete().eq('user_id', userId));
+                    client.blacklist.delete(userId);
                     return message.reply({ embeds: [createSuccessEmbed(client, 'User Unblacklisted', `User \`${userId}\` has been removed from blacklist.`)] });
                 }
                 
                 if (action === 'list') {
-                    const { data } = await supabase.from('blacklist').select('*');
-                    if (!data || data.length === 0) {
+                    const data = await db(supabase.from('blacklist').select('*'));
+                    if (data.length === 0) {
                         return message.reply({ embeds: [createInfoEmbed(client, 'Blacklist', 'No users blacklisted.')] });
                     }
                     
                     const list = data.map(u => `**${u.user_id}** - ${u.reason} (by <@${u.blacklisted_by}>)`).join('\n');
-                    return message.reply({ embeds: [createInfoEmbed(client, `Blacklisted Users (${data.length})`, list)] });
+                    return message.reply({ embeds: [createInfoEmbed(client, `Blacklisted Users (${data.length})`, list.slice(0, 4000))] });
                 }
             }
         },
@@ -316,7 +338,7 @@ module.exports = {
             aliases: ['ex', 'run'],
             description: 'Execute a command as the bot',
             category: 'Developer',
-            async execute(message, args, { client }) {
+            async execute(message, args, { client, supabase }) {
                 if (!isDeveloper(message.author.id)) {
                     return message.reply({ embeds: [createErrorEmbed(client, 'Access Denied', 'You are not authorized to use this command.')] });
                 }
@@ -334,7 +356,7 @@ module.exports = {
                 }
                 
                 try {
-                    await command.execute(message, commandArgs, { client, supabase: message.client.supabase });
+                    await command.execute(message, commandArgs, { client, supabase });
                     return message.reply({ embeds: [createSuccessEmbed(client, 'Command Executed', `Successfully executed \`${commandName}\``)] });
                 } catch (error) {
                     return message.reply({ embeds: [createErrorEmbed(client, 'Execution Failed', error.message)] });
@@ -344,7 +366,7 @@ module.exports = {
         
         // ========== SET ACTIVITY ==========
         setactivity: {
-            aliases: ['setstatus', 'activity'],
+            aliases: [],
             description: 'Change bot activity status',
             category: 'Developer',
             async execute(message, args, { client }) {
@@ -369,7 +391,7 @@ module.exports = {
                     'competing': 5
                 };
                 
-                await client.user.setActivity(activity, { type: typeMap[type] });
+                client.user.setActivity(activity, { type: typeMap[type], url: type === 'streaming' ? 'https://twitch.tv/discord' : undefined });
                 
                 return message.reply({ embeds: [createSuccessEmbed(client, 'Activity Updated', `Status changed to: **${type}** ${activity}`)] });
             }
@@ -377,7 +399,7 @@ module.exports = {
         
         // ========== SET AVATAR ==========
         setavatar: {
-            aliases: ['setav', 'avatar'],
+            aliases: ['setav'],
             description: 'Change bot avatar',
             category: 'Developer',
             async execute(message, args, { client }) {
@@ -433,7 +455,7 @@ module.exports = {
         
         // ========== SHUTDOWN ==========
         shutdown: {
-            aliases: ['stop', 'kill'],
+            aliases: ['kill'],
             description: 'Shutdown the bot',
             category: 'Developer',
             async execute(message, args, { client }) {

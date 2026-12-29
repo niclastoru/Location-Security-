@@ -1,3 +1,5 @@
+const { canManageRole } = require('../lib/permissions');
+const { saveRow } = require('../lib/db');
 const { EmbedBuilder } = require('discord.js');
 
 // ⭐ HELPER: Build nice embeds with language support
@@ -31,7 +33,8 @@ async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fiel
             error: 'Error',
             success: 'Success',
             info: 'Info',
-            no_data: 'No Data'
+            no_data: 'No Data',
+            invalid_usage: 'Invalid Usage'
         }
     };
     
@@ -60,7 +63,7 @@ async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fiel
             uprank_empty: (user) => `${user} has never been promoted.`,
             derank_empty: (user) => `${user} has never been demoted.`,
             hierarchy_set_usage: 'Mention at least 1 role with @!\n`!teamhierarchy set @Supporter @Moderator @Admin`',
-            hierarchy_saved: (count) => `**${count} roles saved!**\n\n**Order (1 = lowest):**`,
+            hierarchy_saved: (count, list) => `**${count} roles saved!**\n\n**Order (1 = lowest):**\n${list}`,
             hierarchy_no_roles: 'No valid roles found!',
             hierarchy_list_empty: 'Use `!teamhierarchy set @Role1 @Role2 ...`\n**Lowest first!**',
             hierarchy_footer: '1 = Lowest • Highest Number = Highest Role',
@@ -71,6 +74,7 @@ async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fiel
             uprank_logs: '⬆️ Promotions',
             derank_logs: '⬇️ Demotions',
             off: '❌ Off',
+            not_allowed: 'This role is too high for you or for me.',
             role_not_exist: 'First role does not exist!',
             target_role_not_exist: 'Target role does not exist!',
             from: 'From',
@@ -81,8 +85,8 @@ async function buildEmbed(client, guildId, userId, type, titleKey, descKey, fiel
         }
     };
     
-    const title = titles[lang]?.[titleKey] || titleKey;
-    let description = descriptions[lang]?.[descKey] || descKey;
+    const title = (titles[lang] || titles.en)[titleKey] || titleKey;
+    let description = (descriptions[lang] || descriptions.en)[descKey] || descKey;
     
     if (typeof description === 'function') {
         if (Array.isArray(fields)) {
@@ -204,8 +208,6 @@ module.exports = {
             async execute(message, args, { client, supabase }) {
                 const target = message.mentions.members.first() || message.member;
                 const user = target.user;
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const hierarchy = await loadHierarchy(message.guild.id, supabase);
                 
                 if (hierarchy.length === 0) {
@@ -280,8 +282,6 @@ module.exports = {
             category: 'Team',
             async execute(message, args, { client, supabase }) {
                 const target = message.mentions.members.first();
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (!target) {
                     return message.reply({ 
                         embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'uprank', 'uprank_no_user')] 
@@ -314,6 +314,9 @@ module.exports = {
                         });
                     }
                     
+                    if (!canManageRole(message, firstRole)) {
+                    return message.reply({ embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'uprank', 'not_allowed')] });
+                }
                     await target.roles.add(firstRole);
                     await saveTeamJoin(message.guild.id, target.id, firstRole.id, firstRole.name, message.author.id, message.author.tag, supabase);
                     
@@ -371,8 +374,12 @@ module.exports = {
                 }
                 
                 const oldRole = message.guild.roles.cache.get(currentRole.role_id);
-                await target.roles.remove(oldRole);
+                if (!canManageRole(message, oldRole) || !canManageRole(message, newRole)) {
+                    return message.reply({ embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'uprank', 'not_allowed')] });
+                }
+                // erst hinzufügen: schlägt das fehl, bleibt die alte Rolle
                 await target.roles.add(newRole);
+                await target.roles.remove(oldRole);
                 
                 await saveTeamJoin(message.guild.id, target.id, newRole.id, newRole.name, message.author.id, message.author.tag, supabase);
                 
@@ -416,8 +423,6 @@ module.exports = {
             category: 'Team',
             async execute(message, args, { client, supabase }) {
                 const target = message.mentions.members.first();
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (!target) {
                     return message.reply({ 
                         embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'derank', 'derank_no_user')] 
@@ -458,6 +463,9 @@ module.exports = {
                 
                 if (currentRoleIndex === 0) {
                     const oldRole = message.guild.roles.cache.get(currentRole.role_id);
+                    if (!canManageRole(message, oldRole)) {
+                    return message.reply({ embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'derank', 'not_allowed')] });
+                }
                     await target.roles.remove(oldRole);
                     
                     await supabase.from('derank_history').insert({
@@ -498,8 +506,12 @@ module.exports = {
                 }
                 
                 const oldRole = message.guild.roles.cache.get(currentRole.role_id);
-                await target.roles.remove(oldRole);
+                if (!canManageRole(message, oldRole) || !canManageRole(message, newRole)) {
+                    return message.reply({ embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'derank', 'not_allowed')] });
+                }
+                // erst hinzufügen: schlägt das fehl, bleibt die alte Rolle
                 await target.roles.add(newRole);
+                await target.roles.remove(oldRole);
                 
                 await saveTeamJoin(message.guild.id, target.id, newRole.id, newRole.name, message.author.id, message.author.tag, supabase);
                 
@@ -542,8 +554,6 @@ module.exports = {
             category: 'Team',
             async execute(message, args, { client, supabase }) {
                 const target = message.mentions.users.first() || message.author;
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const { data } = await supabase
                     .from('uprank_history')
                     .select('*')
@@ -585,8 +595,6 @@ module.exports = {
             category: 'Team',
             async execute(message, args, { client, supabase }) {
                 const target = message.mentions.users.first() || message.author;
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 const { data } = await supabase
                     .from('derank_history')
                     .select('*')
@@ -629,8 +637,6 @@ module.exports = {
             category: 'Team',
             async execute(message, args, { client, supabase }) {
                 const action = args[0]?.toLowerCase();
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (action === 'set') {
                     const content = message.content;
                     const roleRegex = /<@&(\d+)>/g;
@@ -676,7 +682,7 @@ module.exports = {
                     }
                     
                     return message.reply({ 
-                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'hierarchy_saved', 'hierarchy_saved', [savedRoles.length], { list: savedRoles.join('\n') })] 
+                        embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'hierarchy_saved', 'hierarchy_saved', [savedRoles.length, savedRoles.join('\n')])] 
                     });
                 }
                 
@@ -724,8 +730,6 @@ module.exports = {
             async execute(message, args, { client, supabase }) {
                 const type = args[0]?.toLowerCase();
                 const channel = message.mentions.channels.first();
-                const lang = client.languages?.get(message.guild.id) || 'en';
-                
                 if (!type || !['uprank', 'derank', 'all'].includes(type) || !channel) {
                     return message.reply({ 
                         embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'error', 'invalid_usage', 'teamlog_usage')] 
@@ -733,14 +737,14 @@ module.exports = {
                 }
                 
                 if (type === 'all') {
-                    await supabase.from('team_log_channels').upsert({ guild_id: message.guild.id, log_type: 'uprank', channel_id: channel.id });
-                    await supabase.from('team_log_channels').upsert({ guild_id: message.guild.id, log_type: 'derank', channel_id: channel.id });
+                    await saveRow(supabase, 'team_log_channels', ['guild_id', 'log_type'], { guild_id: message.guild.id, log_type: 'uprank', channel_id: channel.id });
+                    await saveRow(supabase, 'team_log_channels', ['guild_id', 'log_type'], { guild_id: message.guild.id, log_type: 'derank', channel_id: channel.id });
                     return message.reply({ 
                         embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'log_channel_set', 'teamlog_all', [channel.toString()])] 
                     });
                 }
                 
-                await supabase.from('team_log_channels').upsert({ guild_id: message.guild.id, log_type: type, channel_id: channel.id });
+                await saveRow(supabase, 'team_log_channels', ['guild_id', 'log_type'], { guild_id: message.guild.id, log_type: type, channel_id: channel.id });
                 return message.reply({ 
                     embeds: [await buildEmbed(client, message.guild.id, message.author.id, 'success', 'log_channel_set', 'teamlog_type', [type, channel.toString()])] 
                 });
@@ -754,7 +758,6 @@ module.exports = {
             description: 'Shows log settings',
             category: 'Team',
             async execute(message, args, { client, supabase }) {
-                const lang = client.languages?.get(message.guild.id) || 'en';
                 const { data } = await supabase.from('team_log_channels').select('*').eq('guild_id', message.guild.id);
                 
                 const uprank = data?.find(d => d.log_type === 'uprank');

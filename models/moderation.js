@@ -1,6 +1,6 @@
 const {
     ContainerBuilder, TextDisplayBuilder, SeparatorBuilder, SectionBuilder, ThumbnailBuilder,
-    MessageFlags, ChannelType
+    MessageFlags, ChannelType, Events
 } = require('discord.js');
 
 // ===================== UI =====================
@@ -40,6 +40,7 @@ async function logModAction(supabase, message, targetId, action, reason = 'N/A',
     if (error) console.error('Mod log error:', error.message);
 }
 
+const WEEK = 7 * 24 * 60 * 60; // so weit löscht Discord Nachrichten höchstens zurück
 const parseId = arg => arg?.match(/^(?:<@!?)?(\d{17,20})>?$/)?.[1];
 
 async function getMember(message, arg) {
@@ -69,6 +70,23 @@ const reasonFrom = (args, start = 1) => args.slice(start).join(' ').slice(0, 400
 const mod = (permissions, description, execute, aliases = []) =>
     ({ aliases, permissions, description, category: 'Moderation', execute });
 
+// ===================== HARDBAN =====================
+// Tabelle: supabase/hard_bans.sql
+const getHardBan = async (supabase, guildId, userId) =>
+    (await db(supabase.from('hard_bans').select('*').eq('guild_id', guildId).eq('user_id', userId).limit(1)))[0];
+
+// wird von index.js beim Laden aufgerufen: hebt jemand einen Hardban auf, bannt der Bot sofort wieder
+function init(client, supabase) {
+    client.on(Events.GuildBanRemove, async ban => {
+        try {
+            const hardBan = await getHardBan(supabase, ban.guild.id, ban.user.id);
+            if (hardBan) await ban.guild.members.ban(ban.user.id, { reason: `Hardban: ${hardBan.reason}`.slice(0, 500) });
+        } catch (error) {
+            console.error('Hardban:', error.message);
+        }
+    });
+}
+
 // ===================== COMMANDS =====================
 const subCommands = {
 
@@ -91,10 +109,72 @@ const subCommands = {
         if (!id) return usage(message, '!unban <UserID>');
         const ban = await message.guild.bans.fetch(id).catch(() => null);
         if (!ban) return reply(message, 'error', 'Not Banned', 'This user is not banned.');
+        // ohne die Tabelle hard_bans muss !unban trotzdem funktionieren
+        if (await getHardBan(supabase, message.guild.id, id).catch(() => null)) {
+            return reply(message, 'error', 'Hardbanned', 'This user is hardbanned. An admin can use `!unhardban <UserID>`.');
+        }
         await message.guild.members.unban(id, `Unbanned by ${message.author.tag}`);
         await logModAction(supabase, message, id, 'unban', 'N/A', { target_tag: ban.user.tag });
         return reply(message, 'success', 'User Unbanned', `**${ban.user.tag}**`);
     }),
+
+    softban: mod('BanMembers', 'Kick a user and delete their messages of the last 7 days', async (message, args, { supabase }) => {
+        const target = await getTarget(message, args[0], '!softban @User [Reason]');
+        if (!target) return;
+        if (!target.bannable) return reply(message, 'error', 'Cannot Softban', 'My role is too low.');
+        if (await getHardBan(supabase, message.guild.id, target.id).catch(() => null)) {
+            return reply(message, 'error', 'Hardbanned', 'This user is hardbanned. An admin can use `!unhardban <UserID>`.');
+        }
+        const reason = reasonFrom(args);
+        await target.ban({ reason: `Softban by ${message.author.tag}: ${reason}`, deleteMessageSeconds: WEEK });
+        await logModAction(supabase, message, target.id, 'softban', reason, { target_tag: target.user.tag });
+        try {
+            await message.guild.members.unban(target.id, 'Softban');
+        } catch (error) {
+            console.error('Softban:', error.message);
+            return reply(message, 'warn', 'Still Banned', `**${target.user.tag}** was banned, but I could not unban them. Use \`!unban ${target.id}\`.`);
+        }
+        return reply(message, 'success', 'User Softbanned',
+            `**${target.user.tag}** was kicked and their messages of the last 7 days were deleted. They can join again.\n**Reason:** ${reason}`);
+    }, ['sban']),
+
+    hardban: mod('Administrator', 'Ban a user so that a normal unban does not work', async (message, args, { supabase }) => {
+        const id = parseId(args[0]);
+        if (!id) return usage(message, '!hardban @User|ID [Reason]');
+        const member = await getMember(message, args[0]);
+        if (id === message.author.id || id === message.client.user.id || id === message.guild.ownerId ||
+            (member && (!member.bannable || !outranks(message, member)))) {
+            return reply(message, 'error', 'Cannot Ban', 'This user cannot be banned (role too high or invalid target).');
+        }
+        const user = await message.client.users.fetch(id).catch(() => null);
+        if (!user) return reply(message, 'error', 'Not Found', 'This user does not exist.');
+        const reason = reasonFrom(args);
+        // erst bannen: schlägt das fehl, bleibt kein Eintrag zurück
+        await message.guild.members.ban(id, { reason: `Hardban by ${message.author.tag}: ${reason}`, deleteMessageSeconds: WEEK });
+        await logModAction(supabase, message, id, 'hardban', reason, { target_tag: user.tag });
+        try {
+            await saveRow(supabase, 'hard_bans', ['guild_id', 'user_id'],
+                { guild_id: message.guild.id, user_id: id, moderator_id: message.author.id, reason });
+        } catch (error) {
+            console.error('Hardban:', error.message);
+            return reply(message, 'warn', 'Only Normal Ban',
+                `**${user.tag}** is banned, but the hardban could not be saved. Run \`supabase/hard_bans.sql\` in Supabase and try again.`);
+        }
+        return reply(message, 'success', 'User Hardbanned',
+            `**${user.tag}** (\`${id}\`)\n**Reason:** ${reason}\n-# If someone unbans them, I ban them again. Undo: \`!unhardban ${id}\``, user.displayAvatarURL());
+    }, ['hban']),
+
+    unhardban: mod('Administrator', 'Remove a hardban', async (message, args, { supabase }) => {
+        const id = parseId(args[0]);
+        if (!id) return usage(message, '!unhardban <UserID>');
+        if (!await getHardBan(supabase, message.guild.id, id)) return reply(message, 'error', 'Not Hardbanned', 'This user is not hardbanned.');
+        // erst den Eintrag löschen, sonst bannt der Bot sofort wieder
+        await db(supabase.from('hard_bans').delete().eq('guild_id', message.guild.id).eq('user_id', id));
+        const ban = await message.guild.bans.fetch(id).catch(() => null);
+        if (ban) await message.guild.members.unban(id, `Unhardban by ${message.author.tag}`);
+        await logModAction(supabase, message, id, 'unhardban', 'N/A', { target_tag: ban?.user.tag });
+        return reply(message, 'success', 'Hardban Removed', `**${ban?.user.tag || id}** can join again.`);
+    }, ['unhban']),
 
     kick: mod('KickMembers', 'Kick a user', async (message, args, { supabase }) => {
         const target = await getTarget(message, args[0], '!kick @User [Reason]');
@@ -315,4 +395,4 @@ const subCommands = {
     })
 };
 
-module.exports = { category: 'Moderation', subCommands, findJail, getJailSettings };
+module.exports = { category: 'Moderation', subCommands, init, findJail, getJailSettings };

@@ -6,7 +6,7 @@ const {
 
 const ICONS = {
     Admin: '⚙️', Booster: '🚀', Fun: '🎮', Giveaway: '🎉', Logs: '📋', Moderation: '🛡️', Music: '🎵',
-    Server: '🌐', Stats: '📈', Tickets: '🎫', Utility: '🔧', Voicemaster: '🎙️', Games: '🎲', Counting: '🔢', Social: '📱'
+    Server: '🌐', Stats: '📈', Tickets: '🎫', Utility: '🔧', Voicemaster: '🎙️', Games: '🎲', Counting: '🔢', Social: '📱', Casino: '🎰'
 };
 
 // jeder Befehl nur einmal, egal wie viele Aliase er hat

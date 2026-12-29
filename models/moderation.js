@@ -395,4 +395,7 @@ const subCommands = {
     })
 };
 
-module.exports = { category: 'Moderation', subCommands, init, findJail, getJailSettings };
+module.exports = {
+    category: 'Moderation', subCommands, init, findJail, getJailSettings,
+    mod, reply, usage, parseId, getTarget, reasonFrom, logModAction
+};

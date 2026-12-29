@@ -115,7 +115,7 @@ async function renderCard(client, guild, g, winners = []) {
         ${box(830, 45, 130, 40)}${text(895, 72, g.ended ? '● ENDED' : '● LIVE', 18, { anchor: 'middle', color: g.ended ? '#a1a1aa' : '#4ade80' })}
         ${text(55, 165, 'GIVEAWAY', 22, { color: GOLD })}
         ${text(55, 235, prize, prizeSize)}
-        ${box(40, 325, 280, 105, GOLD, 0.12, 0.45)}${text(62, 362, g.ended ? 'Status' : 'Time left', 18, { color: '#a1a1aa', bold: false })}${text(62, 405, g.ended ? 'Ended' : timeLeft(g.end_time), 32)}
+        ${box(40, 325, 280, 105, GOLD, 0.12, 0.45)}${text(62, 362, g.ended ? 'Status' : 'Time left', 18, { color: '#a1a1aa', bold: false })}${text(62, 405, g.ended ? 'Ended' : clean(timeLeft(g.end_time), 12), 32)}
         ${stat(336, 175, 'Winners', g.winners)}
         ${stat(527, 175, 'Entries', (g.entries || []).length)}
         ${box(718, 325, 242, 105)}

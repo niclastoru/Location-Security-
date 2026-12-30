@@ -25,6 +25,8 @@ const { handleStarReaction, handleMessageDelete } = require('./models/starboard'
 const { handleCountingMessage } = require('./models/counting');
 const { handleGameButtons } = require('./models/games');
 const { noteCommand } = require('./models/antinuke');
+const automod = require('./models/automod');
+const modrole = require('./models/modrole');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY, {
     realtime: { transport: ws }
@@ -41,7 +43,8 @@ const client = new Client({
         GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.GuildModeration,  // Ban-Logs
         GatewayIntentBits.GuildExpressions, // Emoji-Logs
-        GatewayIntentBits.GuildInvites      // Invite-Logs
+        GatewayIntentBits.GuildInvites,     // Invite-Logs
+        GatewayIntentBits.DirectMessages    // Modmail
     ],
     // nötig für Reaktionen auf alte Nachrichten und Austritte nicht gecachter Nutzer
     partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User, Partials.GuildMember],
@@ -49,6 +52,7 @@ const client = new Client({
     allowedMentions: { parse: ['users'], repliedUser: true }
 });
 
+client.setMaxListeners(50); // viele Dateien hören auf dieselben Ereignisse
 client.commands = new Collection();
 client.categories = new Collection();
 client.prefixes = new Map();
@@ -213,6 +217,7 @@ async function isFiltered(message) {
 on('messageCreate', async message => {
     if (message.author.bot || !message.guild) return;
     if (await isFiltered(message)) return;
+    if (await automod.checkMessage(message, supabase).catch(error => console.error('AutoMod:', error.message))) return;
 
     const results = await Promise.allSettled(
         [trackMessage, handleAfkReturn, handleLevelingMessage, handleCountingMessage]
@@ -240,9 +245,12 @@ on('messageCreate', async message => {
     }
 
     if (command.permissions && !message.member.permissions.has(command.permissions)) {
-        const title = await global.t(message.guild.id, 'no_permission');
-        const info = await global.t(message.guild.id, 'error_user_missing_perms', { permissions: command.permissions });
-        return message.reply(notice('error', `**${title}**\n${info}`));
+        const allowed = await modrole.mayUse(message, command, args, supabase);
+        if (!allowed.ok) {
+            const title = await global.t(message.guild.id, 'no_permission');
+            const info = allowed.text || await global.t(message.guild.id, 'error_user_missing_perms', { permissions: command.permissions });
+            return message.reply(notice('error', `**${title}**\n${info}`));
+        }
     }
 
     try {
@@ -486,6 +494,7 @@ for (const [event, add] of [['messageReactionAdd', true], ['messageReactionRemov
 
 // ========== LOGGING ==========
 on('messageDelete', async message => {
+    if (!message.guild) return;
     if (message.author && !message.author.bot && (message.content || message.attachments.size)) {
         client.snipes.set(message.channel.id, {
             author: message.author.tag,

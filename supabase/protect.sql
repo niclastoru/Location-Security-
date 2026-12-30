@@ -8,7 +8,7 @@ begin
 'blacklist', 'booster_roles', 'booster_settings', 'booster_shares', 'channel_names', 'counting_channels',
 'counting_settings', 'counting_stats', 'custom_prefixes', 'derank_history', 'disabled_commands', 'economy', 'economy_cooldowns', 'economy_role_shop',
 'giveaways', 'guild_whitelist', 'hard_bans', 'jail_settings', 'level_roles', 'leveling_settings',
-'log_channels', 'match_choices', 'match_config', 'match_pairs', 'match_profiles', 'profile_cards', 'quote_gallery', 'quote_likes', 'marriages', 'message_stats', 'mod_logs', 'reaction_roles', 'reminders', 'server_languages',
+'log_channels', 'match_choices', 'match_config', 'match_pairs', 'match_profiles', 'profile_cards', 'quote_gallery', 'quote_likes', 'marriages', 'mod_config', 'mod_quota', 'modmail_sessions', 'ban_appeals', 'server_backups', 'server_lockdowns', 'temp_actions', 'message_stats', 'mod_logs', 'reaction_roles', 'reminders', 'server_languages',
 'settings', 'staff_roles', 'staff_whitelist', 'starboard_settings', 'sticky_messages', 'team_hierarchy',
 'team_join', 'team_log_channels', 'ticket_counter', 'ticket_notes', 'ticket_panel_config', 'ticket_panels',
 'ticket_settings', 'ticket_snippets', 'tickets', 'uprank_history', 'user_levels', 'vanity_protect',

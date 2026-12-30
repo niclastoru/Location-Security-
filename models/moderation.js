@@ -31,6 +31,9 @@ const usage = (message, text) => reply(message, 'error', 'Invalid Usage', `\`${t
 // ===================== HELPER =====================
 const { db, saveRow } = require('../lib/db');
 const { outranks } = require('../lib/permissions');
+const { banUser, clearTemp } = require('../lib/bans');
+const { addWarn } = require('../lib/warns');
+const { parseDuration } = require('../lib/duration');
 
 async function logModAction(supabase, message, targetId, action, reason = 'N/A', extra = {}) {
     const { error } = await supabase.from('mod_logs').insert({
@@ -87,6 +90,24 @@ function init(client, supabase) {
     });
 }
 
+// ===================== PURGE =====================
+const PURGE = {
+    bots: m => m.author.bot, humans: m => !m.author.bot, links: m => /https?:\/\//i.test(m.content),
+    images: m => m.attachments.size > 0, embeds: m => m.embeds.length > 0, invites: m => /discord(\.gg|(app)?\.com\/invite)\//i.test(m.content)
+};
+// sucht in den letzten 500 Nachrichten
+async function findMessages(channel, filter, amount) {
+    const found = [];
+    let before;
+    for (let i = 0; i < 5 && found.length < amount; i++) {
+        const page = await channel.messages.fetch({ limit: 100, before });
+        found.push(...page.filter(m => !m.pinned && filter(m)).values());
+        if (page.size < 100) break;
+        before = page.last().id;
+    }
+    return found.slice(0, amount);
+}
+
 // ===================== COMMANDS =====================
 const subCommands = {
 
@@ -99,7 +120,8 @@ const subCommands = {
         }
         const reason = reasonFrom(args);
         const user = await message.client.users.fetch(id);
-        await message.guild.members.ban(id, { reason: `${message.author.tag}: ${reason}` });
+        await banUser(supabase, message.guild, id, { reason, by: message.author.tag });
+        await clearTemp(supabase, message.guild.id, id, 'ban').catch(() => {}); // ab jetzt gilt der Bann für immer
         await logModAction(supabase, message, id, 'ban', reason, { target_tag: user.tag });
         return reply(message, 'success', 'User Banned', `**${user.tag}** (\`${id}\`)\n**Reason:** ${reason}`, user.displayAvatarURL());
     }),
@@ -151,6 +173,7 @@ const subCommands = {
         const reason = reasonFrom(args);
         // erst bannen: schlägt das fehl, bleibt kein Eintrag zurück
         await message.guild.members.ban(id, { reason: `Hardban by ${message.author.tag}: ${reason}`, deleteMessageSeconds: WEEK });
+        await clearTemp(supabase, message.guild.id, id, 'ban').catch(() => {});
         await logModAction(supabase, message, id, 'hardban', reason, { target_tag: user.tag });
         try {
             await saveRow(supabase, 'hard_bans', ['guild_id', 'user_id'],
@@ -186,12 +209,13 @@ const subCommands = {
         return reply(message, 'success', 'User Kicked', `**${target.user.tag}**\n**Reason:** ${reason}`);
     }),
 
-    timeout: mod('ModerateMembers', 'Timeout a user (1-40320 minutes)', async (message, args, { supabase }) => {
+    timeout: mod('ModerateMembers', 'Timeout a user (minutes or 1h, 7d)', async (message, args, { supabase }) => {
         const target = await getTarget(message, args[0], '!timeout @User <Minutes> [Reason]');
         if (!target) return;
         if (!target.moderatable) return reply(message, 'error', 'Cannot Timeout', 'I cannot timeout this user.');
-        const minutes = Number(args[1]);
-        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 40320) return usage(message, '!timeout @User <1-40320> [Reason]');
+        const length = parseDuration(args[1]);
+        const minutes = length ? length / 60000 : Number(args[1]);
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 40320) return usage(message, '!timeout @User <minutes|1h|7d> [Reason]  (max. 28d)');
         const reason = reasonFrom(args, 2);
         await target.timeout(minutes * 60000, reason);
         await logModAction(supabase, message, target.id, 'timeout', reason, { duration_minutes: minutes, target_tag: target.user.tag });
@@ -212,10 +236,10 @@ const subCommands = {
         const target = await getTarget(message, args[0], '!warn @User [Reason]');
         if (!target) return;
         const reason = reasonFrom(args);
-        await db(supabase.from('warns').insert({
-            user_id: target.id, moderator_id: message.author.id, reason, guild_id: message.guild.id
-        }));
-        await logModAction(supabase, message, target.id, 'warn', reason, { target_tag: target.user.tag });
+        const { total, result } = await addWarn(supabase, {
+            guild: message.guild, member: target, by: message.author, reason,
+            log: (action, why) => logModAction(supabase, message, target.id, action, why, { target_tag: target.user.tag })
+        });
 
         const { data } = await supabase.from('settings').select('history_channel')
             .eq('guild_id', message.guild.id).maybeSingle();
@@ -223,7 +247,7 @@ const subCommands = {
             ?.send(v2(ui(message, 'warn', 'Warning', `${target} (${target.user.tag})\n**Reason:** ${reason}`)))
             .catch(() => {});
 
-        return reply(message, 'warn', 'User Warned', `**${target.user.tag}**\n**Reason:** ${reason}`);
+        return reply(message, 'warn', 'User Warned', `**${target.user.tag}** • Warning **${total}**\n**Reason:** ${reason}${result ? `\n${result}` : ''}`);
     }),
 
     history: mod('ModerateMembers', 'Show warnings of a user', async (message, args, { supabase }) => {
@@ -253,21 +277,27 @@ const subCommands = {
         return reply(message, 'success', 'History Channel Set', `${channel}`);
     }),
 
-    purge: mod('ManageMessages', 'Delete 1-100 messages', async (message, args, { supabase }) => {
-        const amount = Number(args[0]);
-        if (!Number.isInteger(amount) || amount < 1 || amount > 100) return usage(message, '!purge <1-100>');
+    purge: mod('ManageMessages', 'Delete messages, also only of a user, bots, links …', async (message, args, { supabase }) => {
+        const amount = Number(args.find(a => /^\d{1,3}$/.test(a)));
+        const filterArg = args.find(a => !/^\d{1,3}$/.test(a))?.toLowerCase();
+        const userId = parseId(filterArg);
+        const filter = userId ? m => m.author.id === userId : Object.hasOwn(PURGE, filterArg || '') ? PURGE[filterArg] : null;
+        if (args.length > 2 || !Number.isInteger(amount) || amount < 1 || amount > 100 || (filterArg && !filter)) {
+            return usage(message, `!purge <1-100> [@User|${Object.keys(PURGE).join('|')}]`);
+        }
         await message.delete().catch(() => {}); // Befehl zählt nicht mit
-        const deleted = await message.channel.bulkDelete(amount, true);
+        const deleted = await message.channel.bulkDelete(filter ? await findMessages(message.channel, filter, amount) : amount, true);
         await logModAction(supabase, message, null, 'purge', 'N/A', { channel_id: message.channel.id, amount: deleted.size });
         const info = await message.channel.send(v2(ui(message, 'success', 'Purged',
             `${deleted.size} messages deleted.\n-# Messages older than 14 days cannot be bulk deleted.`)));
         setTimeout(() => info.delete().catch(() => {}), 4000);
     }, ['clear']),
 
-    role: mod('ManageRoles', 'Add or remove a role', async (message, args, { supabase }) => {
+    role: mod('ManageRoles', 'Add or remove a role, also for everyone', async (message, args, { supabase }) => {
+        if (args[0]?.toLowerCase() === 'all') return require('./server_tools').roleAll(message, args.slice(1), supabase);
         const target = await getMember(message, args[0]);
         const query = args.slice(1).join(' ');
-        if (!target || !query) return usage(message, '!role @User <Role name or ID>');
+        if (!target || !query) return usage(message, '!role @User <Role name or ID>  •  !role all @Role [humans|bots]');
         const id = query.match(/^(?:<@&)?(\d{17,20})>?$/)?.[1];
         const role = message.guild.roles.cache.find(r => r.id === id || r.name.toLowerCase() === query.toLowerCase());
         if (!role || role.id === message.guild.id) return reply(message, 'error', 'Role Not Found', query);
@@ -397,5 +427,5 @@ const subCommands = {
 
 module.exports = {
     category: 'Moderation', subCommands, init, findJail, getJailSettings,
-    mod, reply, usage, parseId, getTarget, reasonFrom, logModAction
+    mod, reply, usage, parseId, getTarget, reasonFrom, logModAction, getHardBan
 };

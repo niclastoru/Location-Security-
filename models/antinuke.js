@@ -74,14 +74,17 @@ function commandAuthor(guild, action) {
 }
 
 const COMMANDS = {
-    ban: 'ban', softban: 'ban', hardban: 'ban', kick: 'kick', nuke: 'channel', cd: 'channel', catdelete: 'channel',
+    ban: 'ban', tempban: 'ban', softban: 'ban', hardban: 'ban', kick: 'kick', nuke: 'channel', cd: 'channel', catdelete: 'channel',
     rolecreate: 'role', roledelete: 'role'
 };
 // wird von index.js vor jedem Befehl aufgerufen
 function noteCommand(message, command, args) {
     const name = Object.keys(COMMANDS).find(n => message.client.commands.get(n) === command);
     if (!name) return;
-    recentCommands.push({ guildId: message.guild.id, userId: message.author.id, module: COMMANDS[name], text: args.join(' '), at: Date.now() });
+    noteAction(message.guild.id, message.author.id, COMMANDS[name], args.join(' '));
+}
+function noteAction(guildId, userId, module, text) {
+    recentCommands.push({ guildId, userId, module, text, at: Date.now() });
     if (recentCommands.length > 500) recentCommands.shift();
 }
 
@@ -433,4 +436,4 @@ const subCommands = {
     antinukehelp: command(['anhelp', 'an-help'], 'Show Anti-Nuke commands', 'all', message => reply(message, 'info', 'Anti-Nuke Commands', HELP))
 };
 
-module.exports = { category: 'Server', subCommands, init, noteCommand };
+module.exports = { category: 'Server', subCommands, init, noteCommand, noteAction };

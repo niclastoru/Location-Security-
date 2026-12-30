@@ -1,3 +1,3 @@
 [phases.setup]
 nixPkgs = ["nodejs_22"]
-aptPkgs = ["fontconfig", "fonts-dejavu-core"]
+aptPkgs = ["fontconfig", "fonts-dejavu-core", "fonts-noto-color-emoji"]

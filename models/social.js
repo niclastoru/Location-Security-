@@ -4,9 +4,9 @@ const {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags
 } = require('discord.js');
 const { getProfile, ProfileError, MAX_POSTS } = require('../lib/profiles');
+const { clean, text, compact, loadImage } = require('../lib/draw');
 
 const W = 1000, H = 700;
-const FONT = 'DejaVu Sans, sans-serif';
 const TILE = { w: 172, h: 230, gap: 15, x: 40, y: 430 };
 
 // Farbe, Verlauf im Hintergrund, erlaubte Namen
@@ -18,28 +18,7 @@ const STYLE = {
 };
 
 // ===================== ZEICHNEN =====================
-const clean = (value, max) => {
-    const chars = [...String(value ?? '').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').replace(/[\p{Cc}\s]+/gu, ' ').trim()];
-    return (chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join(''))
-        .replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-};
-const text = (x, y, value, size, { color = '#fff', bold = true, anchor = 'start', opacity = 1 } = {}) =>
-    `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" font-weight="${bold ? 700 : 400}" fill="${color}" fill-opacity="${opacity}" text-anchor="${anchor}">${value}</text>`;
-const compact = value => (value == null ? '-' : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value));
 const showStat = (label, value) => (label === 'Joined' ? String(value) : compact(value));
-
-async function loadImage(url, w, h, radius) {
-    const mask = Buffer.from(`<svg width="${w}" height="${h}"><rect width="${w}" height="${h}" rx="${radius}"/></svg>`);
-    const shape = image => image.composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
-    try {
-        const res = await fetch(url, { headers: { Accept: 'image/jpeg,image/png,image/webp' }, signal: AbortSignal.timeout(8000) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await shape(sharp(Buffer.from(await res.arrayBuffer())).resize(w, h));
-    } catch (error) {
-        console.warn('Profilbild:', error.message);
-        return shape(sharp({ create: { width: w, height: h, channels: 4, background: '#33353c' } }));
-    }
-}
 
 async function renderProfile(p) {
     const { color, glow } = STYLE[p.platform];

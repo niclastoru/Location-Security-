@@ -216,7 +216,8 @@ async function change(message, supabase, edit) {
 }
 const invalid = (message, usage) => reply(message, 'error', 'Invalid', `\`${usage}\``);
 const number = (value, min, max) => (/^\d{1,5}$/.test(value || '') && value >= min && value <= max ? Number(value) : null);
-const onOff = value => ({ on: true, enable: true, off: false, disable: false }[value?.toLowerCase()]);
+const ON_OFF = new Map([['on', true], ['enable', true], ['off', false], ['disable', false]]);
+const onOff = value => ON_OFF.get(value?.toLowerCase());
 const describe = (name, m) => `${m.on ? '🟢' : '🔴'} **${name}** • ${m.threshold}x • ${m.do}`;
 
 // "on --threshold 3 --do ban" oder kurz "on 3 ban". iPads machen aus -- gern einen langen Strich.

@@ -1,43 +1,13 @@
 const { randomInt } = require('crypto');
-const {
-    ContainerBuilder, TextDisplayBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags
-} = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const { db } = require('../lib/db');
+const { money, card, reply, fail, change, pay, getAccount, command } = require('../lib/economy');
 
-// Spielgeld ohne echten Wert. Tabelle und Buchungen: supabase/economy_cases.sql
 const MAX_BET = 100000;
 const DAY = 24 * 60 * 60;
 const HOUR = 60 * 60;
-
-// ===================== UI =====================
-const COLORS = { win: 0x57F287, lose: 0xED4245, info: 0xFEE75C };
-const money = value => `🪙 **${Number(value).toLocaleString('en-US')}**`;
-function card(type, title, body, buttons) {
-    const box = new ContainerBuilder().setAccentColor(COLORS[type])
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}\n${body}`.slice(0, 3900)));
-    if (buttons) box.addActionRowComponents(buttons);
-    return { components: [box], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
-}
-const reply = (message, ...args) => message.reply(card(...args));
-const fail = (message, body) => reply(message, 'lose', '❌ Casino', body);
-
-// ===================== KONTO =====================
-const change = (supabase, guildId, userId, delta) =>
-    db(supabase.rpc('change_coins', { p_guild: guildId, p_user: userId, p_delta: delta }));
-const getAccount = async (supabase, guildId, userId) =>
-    (await db(supabase.from('economy').select('*').eq('guild_id', guildId).eq('user_id', userId).limit(1)))[0];
-
-const game = (description, aliases, execute) => ({
-    description, aliases, category: 'Casino',
-    async execute(message, args, { supabase }) {
-        try {
-            return await execute(message, args, supabase);
-        } catch (error) {
-            console.error('Casino:', error.message);
-            return fail(message, 'The casino is not available. Did an admin run `supabase/economy_cases.sql`?');
-        }
-    }
-});
+const game = (...args) => command('Casino', ...args);
+const account = (...args) => command('Economy', ...args);
 
 // Liest den Einsatz und bucht ihn ab; antwortet bei Fehlern selbst und gibt dann null zurück
 async function placeBet(message, input, supabase, help) {
@@ -165,33 +135,31 @@ const TRIPLE = { '🍒': 5, '🍋': 8, '🍇': 12, '🔔': 20, '💎': 40 };
 const WORK = ['You drove a taxi and earned', 'You streamed all night and earned', 'You delivered pizza and earned', 'You fixed a bot and earned'];
 
 const subCommands = {
-    balance: game('Show your coins', ['bal', 'coins', 'wallet'], async (message, args, supabase) => {
+    balance: account('Show your coins', ['bal', 'coins', 'wallet'], async (message, args, supabase) => {
         const user = message.mentions.users.first() || message.author;
-        const account = await getAccount(supabase, message.guild.id, user.id);
-        return reply(message, 'info', `💰 ${user.username}`, money(account?.coins || 0));
+        const row = await getAccount(supabase, message.guild.id, user.id);
+        return reply(message, 'info', `💰 ${user.username}`, `Wallet: ${money(row?.coins || 0)}\nBank: ${money(row?.bank || 0)}`);
     }),
 
-    daily: game('Get free coins every day', ['dailycoins'], (message, args, supabase) =>
+    daily: account('Get free coins every day', ['dailycoins'], (message, args, supabase) =>
         claim(message, supabase, 'daily', 500, DAY, '🎁 Daily', 'You received')),
 
-    work: game('Earn coins every hour', ['job'], (message, args, supabase) =>
+    work: account('Earn coins every hour', ['job'], (message, args, supabase) =>
         claim(message, supabase, 'work', randomInt(50, 201), HOUR, '💼 Work', WORK[randomInt(WORK.length)])),
 
-    pay: game('Give coins to someone', ['givecoins', 'transfer'], async (message, args, supabase) => {
+    pay: account('Give coins to someone', ['givecoins', 'transfer'], async (message, args, supabase) => {
         const user = message.mentions.users.first();
         const amount = /^\d{1,9}$/.test(args[1] || '') ? Number(args[1]) : 0;
         if (!user || user.bot || user.id === message.author.id || !amount) return fail(message, '`!pay @User <amount>`');
-        const coins = await db(supabase.rpc('pay_coins', {
-            p_guild: message.guild.id, p_from: message.author.id, p_to: user.id, p_amount: amount
-        }));
+        const coins = await pay(supabase, message.guild.id, message.author.id, user.id, amount);
         if (coins === null) return fail(message, 'You do not have enough coins.');
         return reply(message, 'win', '💸 Paid', `${user} received ${money(amount)}.`);
     }),
 
-    richest: game('Show the richest members', ['baltop', 'rich'], async (message, args, supabase) => {
-        const rows = await db(supabase.from('economy').select('user_id, coins').eq('guild_id', message.guild.id)
-            .gt('coins', 0).order('coins', { ascending: false }).limit(10));
-        return reply(message, 'info', '🏆 Richest', rows.map((r, i) => `\`${i + 1}.\` <@${r.user_id}> ${money(r.coins)}`).join('\n') || 'Nobody has coins yet.');
+    richest: account('Show the richest members', ['baltop', 'rich'], async (message, args, supabase) => {
+        const rows = await db(supabase.from('economy').select('user_id, total').eq('guild_id', message.guild.id)
+            .gt('total', 0).order('total', { ascending: false }).limit(10));
+        return reply(message, 'info', '🏆 Richest', rows.map((r, i) => `\`${i + 1}.\` <@${r.user_id}> ${money(r.total)}`).join('\n') || 'Nobody has coins yet.');
     }),
 
     coinflip: game('Bet on heads or tails', ['cf', 'flip'], async (message, args, supabase) => {

@@ -1,4 +1,15 @@
 -- Einmal im Supabase SQL-Editor ausführen (für Casino und nummerierte Moderations-Fälle).
+-- Gibt es schon eine andere Tabelle namens economy, wird sie umbenannt statt gelöscht.
+do $$
+begin
+    if to_regclass('public.economy') is not null and not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'economy' and column_name = 'daily_at'
+    ) then
+        alter table public.economy rename to economy_old;
+    end if;
+end $$;
+
 create table if not exists economy (
     guild_id text not null,
     user_id text not null,
@@ -67,3 +78,6 @@ create table if not exists mod_logs (
 alter table mod_logs add column if not exists case_id bigint generated always as identity;
 alter table mod_logs add column if not exists created_at timestamptz default now();
 alter table mod_logs enable row level security;
+
+-- Supabase soll die neuen Tabellen sofort kennen
+notify pgrst, 'reload schema';

@@ -4,7 +4,7 @@ do $$
 declare name text;
 begin
     foreach name in array array[
-'afk_users', 'antinuke_config', 'antinuke_settings', 'antinuke_trusted', 'antiraid', 'autoresponder', 'autorole',
+'afk_users', 'antinuke_config', 'antinuke_settings', 'antinuke_trusted', 'antiraid', 'antiraid_config', 'autoresponder', 'autorole',
 'blacklist', 'booster_roles', 'booster_settings', 'booster_shares', 'channel_names', 'counting_channels',
 'counting_settings', 'counting_stats', 'custom_prefixes', 'derank_history', 'disabled_commands', 'economy', 'economy_cooldowns', 'economy_role_shop',
 'giveaways', 'guild_whitelist', 'hard_bans', 'jail_settings', 'level_roles', 'leveling_settings',

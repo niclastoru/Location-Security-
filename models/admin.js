@@ -52,10 +52,9 @@ const ui = (message, type, title, body, extra = {}) => card({
 const reply = (message, type, title, body, extra) => message.reply(v2(ui(message, type, title, body, extra)));
 
 // ===================== HELPER =====================
-const { db, saveRow } = require('../lib/db');
+const { db } = require('../lib/db');
 const { canManageRole } = require('../lib/permissions');
 const state = require('../lib/state');
-const antiraid = require('./antiraid');
 const { findJail, getJailSettings } = require('./moderation');
 
 async function isBotOwner(message) {
@@ -194,30 +193,6 @@ const subCommands = {
         })));
         return reply(message, 'success', 'Announcement Sent', `Sent in ${channel}!`);
     }, ['say']),
-
-    antiraid: admin('Anti-Raid settings', async (message, args, { supabase }) => {
-        const action = args[0]?.toLowerCase();
-
-        if (['on', 'enable'].includes(action)) {
-            const limit = Math.min(Math.max(parseInt(args[1], 10) || 5, 2), 100);
-            const seconds = Math.min(Math.max(parseInt(args[2], 10) || 10, 1), 3600);
-            await saveRow(supabase, 'antiraid', ['guild_id'], {
-                guild_id: message.guild.id, enabled: true, join_limit: limit, time_window: seconds
-            });
-            antiraid.clearCache(message.guild.id);
-            return reply(message, 'success', 'Antiraid Enabled', `🛡️ More than **${limit}** joins in **${seconds}s**: everyone who joined in that time gets **kicked**.`
-                + (message.guild.members.me.permissions.has('KickMembers') ? '' : '\n⚠️ I need **Kick Members** for this.'));
-        }
-        if (['off', 'disable'].includes(action)) {
-            await saveRow(supabase, 'antiraid', ['guild_id'], { guild_id: message.guild.id, enabled: false });
-            antiraid.clearCache(message.guild.id);
-            return reply(message, 'success', 'Antiraid Disabled', 'Protection is off.');
-        }
-        const data = await db(supabase.from('antiraid').select('enabled, join_limit, time_window')
-            .eq('guild_id', message.guild.id).maybeSingle());
-        return reply(message, 'info', 'Antiraid Status',
-            `Status: ${data?.enabled ? '🟢 ACTIVE' : '🔴 INACTIVE'}\nLimit: **${data?.join_limit || 5}** joins in **${data?.time_window || 10}s**\n\n\`!antiraid on [limit] [seconds]\`\n\`!antiraid off\``);
-    }, ['ar']),
 
     autoresponder: admin('Manage auto-responder', async (message, args, { supabase }) => {
         const action = args[0]?.toLowerCase();

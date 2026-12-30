@@ -1,12 +1,10 @@
 const { randomInt } = require('crypto');
 const {
-    ContainerBuilder, TextDisplayBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, Events, PermissionFlagsBits
+    ContainerBuilder, TextDisplayBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, Events
 } = require('discord.js');
-const { canManageRole } = require('../lib/permissions');
+const { canManageRole, isDangerousRole } = require('../lib/permissions');
 
 const EMOJIS = ['🍎', '🍌', '🍇', '🍓', '🍍', '🥝', '🍒', '🥥'];
-const DANGEROUS = ['Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels', 'ManageMessages', 'ManageWebhooks',
-    'BanMembers', 'KickMembers', 'ModerateMembers', 'MentionEveryone'].map(name => PermissionFlagsBits[name]);
 const pending = new Map(); // Server:Nutzer -> { emoji, until }
 
 const box = (color, content, row) => {
@@ -22,7 +20,7 @@ async function handleButton(interaction) {
     const answer = payload => (step === 'pick' ? interaction.update(payload)
         : interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral }));
     const role = guild.roles.cache.get(roleId);
-    if (!role?.editable || role.permissions.any(DANGEROUS)) return answer(box(0xED4245, '❌ The role is not available. Please contact an admin.'));
+    if (!role?.editable || isDangerousRole(role)) return answer(box(0xED4245, '❌ The role is not available. Please contact an admin.'));
     if (member.roles.cache.has(roleId)) return answer(box(0x57F287, '✅ You are already verified.'));
 
     const key = `${guild.id}:${member.id}`;
@@ -67,7 +65,7 @@ const subCommands = {
             const channel = message.mentions.channels.first() || message.channel;
             const error = !role ? '`!verify-setup @Role [#channel]`'
                 : !canManageRole(message, role) ? 'This role is managed or too high for me or you.'
-                    : role.permissions.any(DANGEROUS) ? 'This role has moderator permissions. Please choose a normal member role.'
+                    : isDangerousRole(role) ? 'This role has moderator permissions. Please choose a normal member role.'
                         : !channel.isSendable() ? 'I cannot write in this channel.' : null;
             if (error) return message.reply(box(0xED4245, `## ❌ Verification\n${error}`));
             const button = new ActionRowBuilder().addComponents(new ButtonBuilder()

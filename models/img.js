@@ -252,4 +252,4 @@ const subCommands = {
     img: { aliases: ['image', 'picperms', 'bild'], category: 'Server', description: 'Get the permission to send pictures', execute: img }
 };
 
-module.exports = { category: 'Server', subCommands, init };
+module.exports = { category: 'Server', subCommands, init, settingsOf, activate, NUMBERS };

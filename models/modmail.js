@@ -158,20 +158,26 @@ function init(client, supabase) {
 }
 
 // ===================== BEFEHLE =====================
-async function setup(message, role, supabase) {
-    const { guild } = message;
+// legt Kategorie und Log an, Ergebnis: Einstellungen für mod_config
+async function createChannels(guild, role, old) {
     const { me } = guild.members;
-    if (!me.permissions.has(['ManageChannels', 'ManageRoles'])) return reply(message, 'error', 'Modmail', 'I need **Manage Channels** and **Manage Roles**.');
-    const old = (await getConfig(supabase, guild.id)).modmail;
-    if (guild.channels.cache.has(old?.category)) return reply(message, 'info', 'Modmail', 'Modmail is already on. Turn it off first: `!modmail off`');
     const rights = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
     const category = await guild.channels.create({
         name: 'Modmail', type: ChannelType.GuildCategory, reason: 'Modmail', permissionOverwrites: [
             { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] }, { id: role.id, allow: rights }, { id: me.id, allow: rights }]
     });
     const log = await guild.channels.create({ name: 'modmail-log', type: ChannelType.GuildText, parent: category.id, reason: 'Modmail' });
+    return { category: category.id, log: log.id, blocked: old?.blocked || [] };
+}
+
+async function setup(message, role, supabase) {
+    const { guild } = message;
+    if (!guild.members.me.permissions.has(['ManageChannels', 'ManageRoles'])) return reply(message, 'error', 'Modmail', 'I need **Manage Channels** and **Manage Roles**.');
+    const old = (await getConfig(supabase, guild.id)).modmail;
+    if (guild.channels.cache.has(old?.category)) return reply(message, 'info', 'Modmail', 'Modmail is already on. Turn it off first: `!modmail off`');
+    const settings = await createChannels(guild, role, old);
     return change(message, supabase, reply, 'Modmail', config => {
-        config.modmail = { category: category.id, log: log.id, blocked: old?.blocked || [] };
+        config.modmail = settings;
         return `Modmail is on. ${role} can see the messages in **Modmail**.\nMembers just send me a DM. Your team answers with \`!reply <text>\`.`;
     });
 }
@@ -234,4 +240,4 @@ const subCommands = {
     reply: { aliases: ['antwort'], category: 'Moderation', description: 'Answer in a modmail channel', execute: safe(answer) }
 };
 
-module.exports = { category: 'Admin', subCommands, init };
+module.exports = { category: 'Admin', subCommands, init, createChannels };

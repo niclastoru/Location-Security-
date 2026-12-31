@@ -43,6 +43,12 @@ async function handleButton(interaction) {
     return answer(box(0x57F287, '✅ You are verified. Welcome!'));
 }
 
+function sendPanel(channel, role) {
+    const button = new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId(`verify_start_${role.id}`).setLabel('Verify').setEmoji('✅').setStyle(ButtonStyle.Success));
+    return channel.send(box(0x57F287, `## 🔐 Verification\nPress the button to get access to **${channel.guild.name}**.`, button));
+}
+
 function init(client) {
     client.on(Events.InteractionCreate, async interaction => {
         if (!interaction.isButton() || !interaction.inCachedGuild() || !interaction.customId.startsWith('verify_')) return;
@@ -68,12 +74,10 @@ const subCommands = {
                     : isDangerousRole(role) ? 'This role has moderator permissions. Please choose a normal member role.'
                         : !channel.isSendable() ? 'I cannot write in this channel.' : null;
             if (error) return message.reply(box(0xED4245, `## ❌ Verification\n${error}`));
-            const button = new ActionRowBuilder().addComponents(new ButtonBuilder()
-                .setCustomId(`verify_start_${role.id}`).setLabel('Verify').setEmoji('✅').setStyle(ButtonStyle.Success));
-            await channel.send(box(0x57F287, `## 🔐 Verification\nPress the button to get access to **${message.guild.name}**.`, button));
+            await sendPanel(channel, role);
             return message.reply(box(0x57F287, `✅ Panel sent to ${channel}. New members get ${role} after a short check.`));
         }
     }
 };
 
-module.exports = { category: 'Server', subCommands, init };
+module.exports = { category: 'Server', subCommands, init, sendPanel };

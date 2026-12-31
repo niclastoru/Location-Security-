@@ -412,4 +412,4 @@ const subCommands = {
     })
 };
 
-module.exports = { category: 'Tickets', subCommands, init };
+module.exports = { category: 'Tickets', subCommands, init, getConfig, saveConfig, panelCard };

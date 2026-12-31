@@ -345,4 +345,4 @@ const subCommands = {
     }
 };
 
-module.exports = { category: 'Server', subCommands, init, handleJoin, handleMessage, getConfig, updateConfig };
+module.exports = { category: 'Server', subCommands, init, handleJoin, handleMessage, getConfig, updateConfig, MODULES, PUNISHMENTS };

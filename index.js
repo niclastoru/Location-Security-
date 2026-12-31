@@ -8,9 +8,9 @@ const { createClient } = require('@supabase/supabase-js');
 const ws = require('ws'); // WebSocket für Node 20
 const fs = require('fs');
 const path = require('path');
-const http = require('http');
 const { db, saveRow } = require('./lib/db');
 const { loadDisabled } = require('./lib/state');
+const { startWeb } = require('./lib/web');
 
 const languages = { de: require('./languages/de.js'), en: require('./languages/en.js') };
 
@@ -574,13 +574,7 @@ on('roleUpdate', (o, n) => logEvent.roleUpdate(o, n));
 process.on('unhandledRejection', error => console.error('Unhandled rejection:', error));
 process.on('uncaughtException', error => console.error('Uncaught exception:', error));
 
-// Hoster wie Render erwarten einen offenen Port
-if (process.env.PORT) {
-    http.createServer((req, res) => {
-        res.writeHead(client.isReady() ? 200 : 503);
-        res.end(client.isReady() ? 'ok' : 'starting');
-    }).listen(process.env.PORT);
-}
+startWeb(client, supabase); // Schnittstelle für die Webseite
 
 client.login(process.env.TOKEN).catch(error => {
     console.error('Login fehlgeschlagen:', error.message);

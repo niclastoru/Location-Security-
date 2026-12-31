@@ -602,3 +602,6 @@ module.exports = {
     // Export handler for messageCreate event
     handleCountingMessage
 };
+module.exports.getCountingChannel = getCountingChannel;
+module.exports.getCountingSettings = getCountingSettings;
+module.exports.forgetCounting = guildId => countingCache.delete(guildId);

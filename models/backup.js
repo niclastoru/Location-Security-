@@ -215,4 +215,4 @@ const subCommands = {
     backup: { aliases: ['backups', 'serverbackup'], category: 'Admin', permissions: 'Administrator', description: 'Save roles and channels and restore them', execute: backup }
 };
 
-module.exports = { category: 'Admin', subCommands, init, autoBackups };
+module.exports = { category: 'Admin', subCommands, init, autoBackups, createBackup };

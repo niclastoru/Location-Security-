@@ -412,5 +412,5 @@ for (const [name, action] of [['vlock', 'lock'], ['vunlock', 'unlock'], ['vhide'
 
 module.exports = {
     category: 'Voicemaster', subCommands, init,
-    handleVoiceMasterButton, handleJoinToCreate, vmCache, loadConfig
+    handleVoiceMasterButton, handleJoinToCreate, vmCache, loadConfig, removeSystem, admin
 };

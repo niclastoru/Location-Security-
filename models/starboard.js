@@ -186,5 +186,5 @@ async function starboardConfig(message, args, { supabase }) {
 }
 
 module.exports = {
-    starboardStats, starboardTop, starboardSetup, starboardConfig, handleStarReaction, handleMessageDelete
+    starboardStats, starboardTop, starboardSetup, starboardConfig, handleStarReaction, handleMessageDelete, loadStarboardSettings, saveStarboardSettings
 };

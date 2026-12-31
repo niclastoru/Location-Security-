@@ -6,7 +6,8 @@ const {
 
 const ICONS = {
     Admin: '⚙️', Booster: '🚀', Fun: '🎮', Giveaway: '🎉', Logs: '📋', Moderation: '🛡️', Music: '🎵',
-    Server: '🌐', Stats: '📈', Tickets: '🎫', Utility: '🔧', Voicemaster: '🎙️', Games: '🎲', Counting: '🔢', Social: '📱', Casino: '🎰', Economy: '💰'
+    Server: '🌐', Stats: '📈', Tickets: '🎫', Utility: '🔧', Voicemaster: '🎙️', Games: '🎲', Counting: '🔢', Social: '📱', Casino: '🎰', Economy: '💰',
+    Leveling: '📊', Settings: '🛠️', Team: '👥', Miscellaneous: '✨', Sticker: '🏷️', Developer: '🧪'
 };
 
 // jeder Befehl nur einmal, egal wie viele Aliase er hat
@@ -53,6 +54,7 @@ function detail(command, prefix) {
 }
 
 module.exports = {
+    uniqueCommands, ICONS,
     name: 'help',
     aliases: ['h', 'commands'],
     category: 'Utility',

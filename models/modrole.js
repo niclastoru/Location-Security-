@@ -86,4 +86,4 @@ const subCommands = {
     }
 };
 
-module.exports = { category: 'Admin', subCommands, mayUse, hasArea };
+module.exports = { category: 'Admin', subCommands, mayUse, hasArea, AREAS };

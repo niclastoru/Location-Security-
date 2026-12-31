@@ -4,7 +4,7 @@ const {
     MessageFlags, PermissionFlagsBits, Events
 } = require('discord.js');
 
-const EMBED_KEYS = ['title', 'description', 'color', 'url', 'author', 'thumbnail', 'image', 'field', 'footer', 'timestamp', 'button'];
+const EMBED_KEYS = ['content', 'title', 'description', 'color', 'url', 'author', 'thumbnail', 'image', 'field', 'footer', 'timestamp', 'button'];
 const CONTAINER_KEYS = ['color', 'title', 'text', 'image', 'thumbnail', 'button', 'footer'];
 
 // ===================== PARSER =====================
@@ -41,8 +41,9 @@ function color(value) {
     if (!/^[0-9a-f]{6}$/i.test(hex)) throw new Error('Color must look like `#FF0000`.');
     return parseInt(hex, 16);
 }
-function linkButton(value) {
-    const [label, link] = value.split('|').map(s => s.trim());
+// "a | b | c" oder im Script "a && b && c" (dort darf | im Text vorkommen, z. B. für ||Spoiler||)
+const partsOf = (block, vars) => (block.args || block.value.split('|')).map(p => fill(p.trim(), vars));
+function linkButton([label, link]) {
     if (!label || !link) throw new Error('Buttons look like `button: Label | https://link`');
     return new ButtonBuilder().setLabel(label.slice(0, 80)).setStyle(ButtonStyle.Link).setURL(url(link));
 }
@@ -76,10 +77,11 @@ function parseScript(code) {
             }
             blocks.splice(index, 0, { key: 'thumbnail', value: args[1] });
         } else if (key === 'button') {
-            const [label, link] = args.filter(a => a.toLowerCase() !== 'link');
-            blocks.push({ key, value: `${label} | ${link}` });
+            // {button: link && Text && url}: nur das erste "link" ist die Art des Knopfs
+            const kind = args.length > 2 ? args.findIndex(a => a.toLowerCase() === 'link') : -1;
+            blocks.push({ key, value, args: args.filter((a, i) => i !== kind) });
         } else if (key === 'timestamp') blocks.push({ key, value: value || 'yes' });
-        else if (['author', 'footer', 'field'].includes(key)) blocks.push({ key, value: args.join(' | ') });
+        else if (['author', 'footer', 'field'].includes(key)) blocks.push({ key, value, args });
         else blocks.push({ key: key === 'media' ? 'image' : key, value });
     }
     const known = ['container', 'separator', ...EMBED_KEYS, ...CONTAINER_KEYS];
@@ -116,11 +118,13 @@ function buildEmbed(code, vars) {
     }
     const embed = new EmbedBuilder();
     const buttons = [];
+    let content;
     const blocks = isScript(code) ? parseScript(code) : parse(code, EMBED_KEYS);
     for (const block of blocks) {
         const { key } = block;
         const value = fill(block.value, vars);
         if (key === 'separator' || !value) continue;
+        if (key === 'content') content = value;
         if (key === 'title') embed.setTitle(value);
         if (key === 'description') embed.setDescription(value);
         if (key === 'color') embed.setColor(color(value));
@@ -128,20 +132,20 @@ function buildEmbed(code, vars) {
         if (key === 'thumbnail') embed.setThumbnail(url(value));
         if (key === 'image') embed.setImage(url(value));
         if (key === 'timestamp' && value.toLowerCase() !== 'no') embed.setTimestamp();
-        if (key === 'button') buttons.push(linkButton(value));
+        if (key === 'button') buttons.push(linkButton(partsOf(block, vars)));
         if (key === 'author' || key === 'footer') {
-            const [text, icon] = value.split('|').map(s => s.trim());
+            const [text, icon] = partsOf(block, vars);
             const data = { text, name: text, iconURL: icon ? url(icon) : undefined };
             if (key === 'author') embed.setAuthor({ name: data.name, iconURL: data.iconURL });
             else embed.setFooter({ text: data.text, iconURL: data.iconURL });
         }
         if (key === 'field') {
-            const [name, content, inline] = value.split('|').map(s => s.trim());
-            if (!name || !content) throw new Error('Fields look like `field: Name | Text | inline`');
-            embed.addFields({ name, value: content, inline: inline?.toLowerCase() === 'inline' });
+            const [name, text, inline] = partsOf(block, vars);
+            if (!name || !text) throw new Error('Fields look like `field: Name | Text | inline`');
+            embed.addFields({ name, value: text, inline: inline?.toLowerCase() === 'inline' });
         }
     }
-    return { embeds: [embed], components: buttonRows(buttons) };
+    return { content, embeds: [embed], components: buttonRows(buttons) };
 }
 
 // ===================== CONTAINER =====================
@@ -201,7 +205,7 @@ function buildContainer(code, vars) {
         if (key === 'footer') addText(`-# ${value}`);
         if (key === 'thumbnail') thumbnail = url(value);
         if (key === 'image') images.push(url(value));
-        if (key === 'button') buttons.push(linkButton(value));
+        if (key === 'button') buttons.push(linkButton(partsOf(block, vars)));
     }
     flush();
     if (thumbnail) throw new Error('Put `thumbnail:` **above** a `title:` or `text:`.');
@@ -222,7 +226,7 @@ function help(message, name) {
     const prefix = message.client.prefixes.get(message.guild.id) || '!';
     const blocks = name === 'ce'
         ? '`text` `container` `section` `accessory` `separator` `image` `button: label && url` `footer` `end`'
-        : '`color` `author` `title` `url` `description` `field` `thumbnail` `image` `footer` `timestamp` `button` `end`';
+        : '`content` `color` `author` `title` `url` `description` `field` `thumbnail` `image` `footer` `timestamp` `button` `end`';
     const variables = '`{user}` `{user.mention}` `{user.display_name}` `{user.avatar}` `{user.id}` `{user.join_position}` `{user.join_position_suffix}` `{guild.name}` `{guild.count}` `{guild.icon}` `{guild.id}`';
     const box = new ContainerBuilder().setAccentColor(0x5865F2).addTextDisplayComponents(new TextDisplayBuilder()
         .setContent(`## ${name === 'ce' ? 'Container' : 'Embed'} Builder\n\`\`\`\n${prefix}${name} ${EXAMPLES[name]}\n\`\`\`\n**Blocks** (joined with \`$v\`): ${blocks}\n**Variables:** ${variables}\n-# Add #channel after ${prefix}${name} to send it there.`));
@@ -292,6 +296,13 @@ async function sendWelcome(row, member) {
     return true;
 }
 
+async function saveScript(supabase, guildId, channelId, type, script) {
+    await deleteScript(supabase, guildId, channelId);
+    await db(supabase.from('welcome_scripts').insert({ guild_id: guildId, channel_id: channelId, type, script }));
+    // sonst käme zusätzlich die alte Begrüßung
+    await db(supabase.from('welcome_messages').delete().eq('guild_id', guildId).eq('channel_id', channelId));
+}
+
 async function addScript(message, supabase, channelId, type, code) {
     const channel = message.guild.channels.cache.get(channelId);
     if (!channel?.isTextBased()) return error(message, 'Channel not found.');
@@ -301,10 +312,7 @@ async function addScript(message, supabase, channelId, type, code) {
     } catch (e) {
         return error(message, `${e.message.slice(0, 500)}\nUse \`${type} help\` to see the format.`);
     }
-    await deleteScript(supabase, message.guild.id, channelId);
-    await db(supabase.from('welcome_scripts').insert({ guild_id: message.guild.id, channel_id: channelId, type, script }));
-    // sonst käme zusätzlich die alte Begrüßung
-    await db(supabase.from('welcome_messages').delete().eq('guild_id', message.guild.id).eq('channel_id', channelId));
+    await saveScript(supabase, message.guild.id, channelId, type, script);
     return message.reply({ content: `✅ Welcome script saved for ${channel}. Try \`welcome test\`.`, allowedMentions: { parse: [] } });
 }
 
@@ -382,4 +390,4 @@ function init(client, supabase) {
     });
 }
 
-module.exports = { category: 'Server', subCommands, init };
+module.exports = { category: 'Server', subCommands, init, BUILDERS, variables, getScripts, saveScript, deleteScript };

@@ -245,4 +245,4 @@ async function trackVoiceEnd(state, supabase) {
     if (error) console.error('Voice tracking error:', error.message);
 }
 
-module.exports = { category: 'Stats', subCommands, trackMessage, trackVoiceStart, trackVoiceEnd };
+module.exports = { category: 'Stats', subCommands, day, fetchRows, ranking, perDay, trackMessage, trackVoiceStart, trackVoiceEnd };

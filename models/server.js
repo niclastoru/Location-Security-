@@ -92,6 +92,24 @@ function welcomeCard(w, member) {
     return box;
 }
 
+async function createTicketPanel(guild, supabase, channel, roleId, query = 'tickets') {
+    const category = guild.channels.cache.find(c => c.type === ChannelType.GuildCategory &&
+        (c.id === query || c.name.toLowerCase() === query))
+        || await guild.channels.create({ name: 'Tickets', type: ChannelType.GuildCategory });
+
+    // Format passt zur index.js: ticket_<typ>_<kategorie>
+    const button = new ButtonBuilder().setCustomId(`ticket_support_${category.id}`)
+        .setLabel('Open Ticket').setEmoji('🎫').setStyle(ButtonStyle.Primary);
+    const box = container(0x5865F2, `## 🎫 Create Ticket\nClick the button to open a ticket!\n-# ${guild.name}`)
+        .addActionRowComponents(new ActionRowBuilder().addComponents(button));
+    const panel = await channel.send(v2(box));
+    await db(supabase.from('ticket_panels').insert({
+        guild_id: guild.id, channel_id: channel.id, message_id: panel.id,
+        category_id: category.id, support_role_id: roleId || null
+    }));
+    return category;
+}
+
 const getWelcomes = (supabase, guildId) => db(supabase.from('welcome_messages').select('*').eq('guild_id', guildId));
 
 // ===================== VANITY-ROLLE =====================
@@ -152,20 +170,7 @@ const subCommands = {
         if (action === 'create' || action === 'setup') {
             const channel = message.mentions.channels.first() || message.channel;
             const query = args.slice(1).filter(a => !/^<[#@]/.test(a)).join(' ').toLowerCase() || 'tickets';
-            const category = guild.channels.cache.find(c => c.type === ChannelType.GuildCategory &&
-                (c.id === query || c.name.toLowerCase() === query))
-                || await guild.channels.create({ name: 'Tickets', type: ChannelType.GuildCategory });
-
-            // Format passt zur index.js: ticket_<typ>_<kategorie>
-            const button = new ButtonBuilder().setCustomId(`ticket_support_${category.id}`)
-                .setLabel('Open Ticket').setEmoji('🎫').setStyle(ButtonStyle.Primary);
-            const box = container(0x5865F2, `## 🎫 Create Ticket\nClick the button to open a ticket!\n-# ${guild.name}`)
-                .addActionRowComponents(new ActionRowBuilder().addComponents(button));
-            const panel = await channel.send(v2(box));
-            await db(supabase.from('ticket_panels').insert({
-                guild_id: guild.id, channel_id: channel.id, message_id: panel.id,
-                category_id: category.id, support_role_id: message.mentions.roles.first()?.id || null
-            }));
+            const category = await createTicketPanel(guild, supabase, channel, message.mentions.roles.first()?.id, query);
             return ok(message, 'Ticket Panel', `Created in ${channel}, category **${category.name}**.`);
         }
 
@@ -258,4 +263,4 @@ const subCommands = {
     starboardtop: command('Top starred messages', ['sbtop', 'sbleaderboard'], async (m, args, ctx) => m.reply(await starboardTop(m, args, ctx)), null)
 };
 
-module.exports = { category: 'Server', subCommands, init };
+module.exports = { category: 'Server', subCommands, init, roleProblem, replaceRow, createTicketPanel, getWelcomes };

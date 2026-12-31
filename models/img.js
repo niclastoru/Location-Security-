@@ -7,15 +7,16 @@ const { db } = require('../lib/db');
 const { getConfig, updateConfig } = require('../lib/mod-config');
 const { canManageRole, isDangerousRole } = require('../lib/permissions');
 const { reply, usage, parseId, logModAction } = require('./moderation');
+const { stats } = require('./invites');
 
 // Einstellungen: { role, messages, level, days, voice, tag, booster, any, forced }
-const defaults = () => ({ role: null, messages: 0, level: 0, days: 0, voice: 0, tag: false, booster: false, any: false, forced: [] });
+const defaults = () => ({ role: null, messages: 0, level: 0, days: 0, voice: 0, invites: 0, tag: false, booster: false, any: false, forced: [] });
 const settingsOf = config => ({ ...defaults(), ...config.img });
 const NUMBERS = {
     messages: ['Messages', 'e.g. 200', 1000000], level: ['Level', 'e.g. 5', 1000],
     days: ['Days on this server', 'e.g. 7', 3650], voice: ['Hours in voice', 'e.g. 10', 100000]
 };
-const hasRules = s => Boolean(s.tag || s.booster || Object.keys(NUMBERS).some(key => s[key]));
+const hasRules = s => Boolean(s.tag || s.booster || s.invites || Object.keys(NUMBERS).some(key => s[key]));
 
 // ===================== BEDINGUNGEN =====================
 // zählt über alle Tage und Channels; Supabase liefert höchstens 1000 Zeilen auf einmal
@@ -51,6 +52,10 @@ async function check(member, s, supabase) {
         const hours = Math.floor(await total(supabase, 'voice_stats', 'duration', guild.id, id, s.voice * 3600) / 3600);
         add(hours >= s.voice, `Hours in voice: **${Math.min(hours, s.voice)}/${s.voice}**`);
     }
+    if (s.invites) {
+        const [own] = await stats(supabase, guild.id, id);
+        add((own?.total || 0) >= s.invites, `Invites: **${Math.max(0, Math.min(own?.total || 0, s.invites))}/${s.invites}**`);
+    }
     if (s.tag) {
         const user = await member.user.fetch(true).catch(() => member.user); // der Tag im Speicher kann alt sein
         add(wearsTag(user, guild.id), 'Wear the tag of this server on your profile');
@@ -65,7 +70,7 @@ async function check(member, s, supabase) {
 // ===================== EINRICHTEN =====================
 const describe = s => [
     ...Object.entries(NUMBERS).filter(([key]) => s[key]).map(([key, [label]]) => `• ${label}: **${s[key]}**`),
-    s.tag && '• Wears the **server tag**', s.booster && '• **Boosts** the server'
+    s.invites && `• Invites: **${s.invites}**`, s.tag && '• Wears the **server tag**', s.booster && '• **Boosts** the server'
 ].filter(Boolean).join('\n') || '• None. Only your team can give the role with `!img @User`';
 
 const PICTURES = 'AttachFiles';
@@ -83,7 +88,7 @@ function panel(guild, s, note) {
         .addTextDisplayComponents(new TextDisplayBuilder().setContent([
             note && `**${note}**\n`, '## 🖼️ Image permissions', `**Role:** ${role || 'not chosen yet'}`,
             `**Requirements** (${s.any ? 'one is enough' : 'all needed'}):`, describe(s), warning && `\n${warning}`,
-            '-# Members get the role with `!img`, your team gives it with `!img @User`.'
+            '-# Members get the role with `!img`, your team gives it with `!img @User`.', '-# Invites as a requirement: `!img setup invites 5` or `off`'
         ].filter(Boolean).join('\n')))
         .addActionRowComponents(new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('img_role').setPlaceholder('Choose the role')))
         .addActionRowComponents(new ActionRowBuilder().addComponents(
@@ -162,6 +167,11 @@ async function img(message, args, { supabase }) {
     const action = args[0]?.toLowerCase();
     const isAdmin = member.permissions.has('Administrator');
     const s = settingsOf(await getConfig(supabase, guild.id));
+    if (action === 'setup' && isAdmin && args[1]?.toLowerCase() === 'invites') {
+        const count = args[2]?.toLowerCase() === 'off' ? 0 : /^\d{1,4}$/.test(args[2] || '') ? Number(args[2]) : null;
+        if (count === null) return usage(message, '!img setup invites <number|off>');
+        return message.reply(panel(guild, await save(supabase, guild.id, { invites: count }), '✅ Requirements saved.'));
+    }
     if (action === 'setup') {
         return isAdmin ? message.reply(panel(guild, s)) : reply(message, 'error', 'Not Allowed', 'Only the owner and administrators can use the setup.');
     }

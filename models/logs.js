@@ -205,4 +205,4 @@ const logEvent = {
     inviteDelete: invite => sendLog(invite.guild, 'server', RED, '🗑️ Invite Deleted', `\`${invite.code}\` in <#${invite.channelId}>`)
 };
 
-module.exports = { category: 'Logs', subCommands, logEvent, init };
+module.exports = { category: 'Logs', subCommands, logEvent, init, setChannel, getLogs: guildId => logChannels.get(guildId) || {} };

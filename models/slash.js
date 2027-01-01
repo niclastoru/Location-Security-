@@ -71,7 +71,7 @@ const QUOTE = 'Quote this message'; // Rechtsklick oder langes Drücken auf eine
 function definitions(client) {
     const shared = command => ({
         contexts: [InteractionContextType.Guild],
-        integration_types: [ApplicationIntegrationType.GuildInstall],
+        integrationTypes: [ApplicationIntegrationType.GuildInstall],
         // Mitglieder ohne das Recht sehen den Befehl nicht. Geprüft wird trotzdem bei jedem Aufruf.
         default_member_permissions: command.permissions ? String(new PermissionsBitField(command.permissions).bitfield) : null
     });

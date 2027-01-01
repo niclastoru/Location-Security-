@@ -230,6 +230,13 @@ async function trackVoiceStart(state) {
     sessions.set(`${state.guild.id}:${state.id}`, { channelId: state.channelId, start: Date.now() });
 }
 
+// nach !deletemydata zählt die laufende Zeit im Voice neu
+function restartVoice(userId, guildId) {
+    for (const [key, session] of sessions) {
+        if (key.endsWith(`:${userId}`) && (!guildId || key.startsWith(`${guildId}:`))) session.start = Date.now();
+    }
+}
+
 async function trackVoiceEnd(state, supabase) {
     const key = `${state.guild.id}:${state.id}`;
     const session = sessions.get(key);
@@ -245,4 +252,4 @@ async function trackVoiceEnd(state, supabase) {
     if (error) console.error('Voice tracking error:', error.message);
 }
 
-module.exports = { category: 'Stats', subCommands, day, fetchRows, ranking, perDay, trackMessage, trackVoiceStart, trackVoiceEnd };
+module.exports = { category: 'Stats', subCommands, day, fetchRows, ranking, perDay, trackMessage, trackVoiceStart, trackVoiceEnd, restartVoice };

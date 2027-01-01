@@ -110,6 +110,7 @@ function initSticky(client) {
 // ===================== ERINNERUNGEN =====================
 function scheduleReminder(client, supabase, { id, user_id, channel_id, content, due_at }) {
     setTimeout(async () => {
+        if (client.cancelledReminders?.delete(id)) return; // !deletemydata
         const box = body => v2(card({ title: '⏰ Reminder', body }), { users: [user_id] });
         try {
             const user = await client.users.fetch(user_id);

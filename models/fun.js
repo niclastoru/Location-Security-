@@ -172,7 +172,7 @@ async function duelCard(type, first, second) {
 
 function scoreCommand(key) {
     const type = SCORES[key];
-    return command(`${type.title}: !${key} [@user] or !${key} duel @user`, [], async (message, args) => {
+    return command(`Check your ${key} or start a duel: [@user] or duel @user`, [], async (message, args) => {
         const target = message.mentions.users.first();
         if (args[0]?.toLowerCase() === 'duel') {
             if (!target || target.id === message.author.id) return hint(message, `\`!${key} duel @User\``);

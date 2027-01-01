@@ -9,6 +9,7 @@ const mods = require('../lib/mod-config');
 const { describeStep } = require('../lib/warns');
 const raid = require('./antiraid');
 const logs = require('./logs');
+const { greeting } = require('./hello');
 const { roleProblem, replaceRow, createTicketPanel, getWelcomes } = require('./server');
 
 const HOUR = 3600000;
@@ -393,23 +394,19 @@ function init(client, supabase) {
             await (interaction.replied || interaction.deferred ? interaction.followUp(payload) : interaction.reply(payload)).catch(() => {});
         }
     });
-    // Neuer Server: kurz zeigen, wie es losgeht
-    client.on(Events.GuildCreate, guild => {
-        setTimeout(() => {
-            const channel = client.guilds.cache.has(guild.id) && guild.systemChannel; // die Server-Whitelist kann ihn schon verlassen haben
-            if (!channel || sendProblem(channel, guild)) return;
-            channel.send(build(`## 👋 Hi, thanks for adding me!\nAn administrator can set me up with \`${client.prefixes.get(guild.id) || '!'}setup\`.\nAll commands: \`${client.prefixes.get(guild.id) || '!'}help\``, [])).catch(() => {});
-        }, 5000).unref();
-    });
 }
 
 const subCommands = {
     setup: {
         aliases: ['wizard', 'einrichten'], category: 'Admin', permissions: 'Administrator', description: 'Set up the bot step by step with a menu',
-        execute: async (message, args, { supabase, client }) => message.reply(await home({
-            guild: message.guild, member: message.member, user: message.author, supabase, prefix: client.prefixes.get(message.guild.id) || '!'
-        }))
+        async execute(message, args, { supabase, client }) {
+            // Vorschau der Begrüßung, die neue Server bekommen
+            if (args[0]?.toLowerCase() === 'intro') return message.channel.send(greeting(client, message.guild, message.author));
+            return message.reply(await home({
+                guild: message.guild, member: message.member, user: message.author, supabase, prefix: client.prefixes.get(message.guild.id) || '!'
+            }));
+        }
     }
 };
 
-module.exports = { category: 'Admin', subCommands, init };
+module.exports = { category: 'Admin', subCommands, init, home };

@@ -505,6 +505,7 @@ on('messageDelete', async message => {
     if (!message.guild) return;
     if (message.author && !message.author.bot && (message.content || message.attachments.size)) {
         client.snipes.set(message.channel.id, {
+            authorId: message.author.id, // für !deletemydata
             author: message.author.tag,
             avatar: message.author.displayAvatarURL(),
             content: message.content || null,

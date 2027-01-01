@@ -213,6 +213,33 @@ async function isFiltered(message) {
     return true;
 }
 
+// ========== BEFEHL AUSFÜHREN ==========
+// gilt für Befehle mit Prefix und für Slash-Commands (models/slash.js)
+async function runCommand(message, command, commandName, args) {
+    if (client.disabledCommands.get(message.guild.id)?.has(command)) {
+        return message.reply(notice('warn', 'This command is disabled on this server.'));
+    }
+
+    if (command.permissions && !message.member.permissions.has(command.permissions)) {
+        const allowed = await modrole.mayUse(message, command, args, supabase);
+        if (!allowed.ok) {
+            const title = await global.t(message.guild.id, 'no_permission');
+            const info = allowed.text || await global.t(message.guild.id, 'error_user_missing_perms', { permissions: command.permissions });
+            return message.reply(notice('error', `**${title}**\n${info}`));
+        }
+    }
+
+    try {
+        noteCommand(message, command, args);
+        await command.execute(message, args, { client, supabase });
+    } catch (error) {
+        console.error(`Fehler bei ${commandName}:`, error);
+        await message.channel.send(notice('error', await global.t(message.guild.id, 'command_error'))).catch(() => {});
+    }
+}
+client.runCommand = runCommand;
+client.isBlockedText = async message => await isFiltered(message) || await automod.checkMessage(message, supabase);
+
 // ========== MESSAGES ==========
 on('messageCreate', async message => {
     if (message.author.bot || !message.guild) return;
@@ -240,26 +267,7 @@ on('messageCreate', async message => {
     const command = client.commands.get(commandName);
     if (!command || client.blacklist.has(message.author.id)) return;
 
-    if (client.disabledCommands.get(message.guild.id)?.has(command)) {
-        return message.reply(notice('warn', 'This command is disabled on this server.'));
-    }
-
-    if (command.permissions && !message.member.permissions.has(command.permissions)) {
-        const allowed = await modrole.mayUse(message, command, args, supabase);
-        if (!allowed.ok) {
-            const title = await global.t(message.guild.id, 'no_permission');
-            const info = allowed.text || await global.t(message.guild.id, 'error_user_missing_perms', { permissions: command.permissions });
-            return message.reply(notice('error', `**${title}**\n${info}`));
-        }
-    }
-
-    try {
-        noteCommand(message, command, args);
-        await command.execute(message, args, { client, supabase });
-    } catch (error) {
-        console.error(`Fehler bei ${commandName}:`, error);
-        await message.channel.send(notice('error', await global.t(message.guild.id, 'command_error'))).catch(() => {});
-    }
+    await runCommand(message, command, commandName, args);
 });
 
 // ========== TICKETS ==========

@@ -39,7 +39,7 @@ function greeting(client, guild, user, dm = false) {
         .addSeparatorComponents(new SeparatorBuilder())
         .addTextDisplayComponents(text([
             '### Ready in 3 steps',
-            `**1.** ${dm ? `Type \`${prefix}setup\` on your server` : `Press **Set me up** or type \`${prefix}setup\``}, then choose **Quick start**.`,
+            `**1.** ${dm ? `Type \`/setup\` on your server` : `Press **Set me up** or type \`/setup\``}, then choose **Quick start**.`,
             '**2.** In the server settings, move my role to the top. Otherwise I cannot protect you from everyone.',
             `**3.** Try it: \`${prefix}profile\`, \`${prefix}daily\` or \`${prefix}play\` with a song.`
         ].join('\n')));
@@ -51,7 +51,7 @@ function greeting(client, guild, user, dm = false) {
     }
     return payload(box
         .addActionRowComponents(row(link('Dashboard', '💻', 'dashboard.html'), link('All commands', '📚', 'commands.html')))
-        .addTextDisplayComponents(text(`-# My prefix here is \`${prefix}\` • Help: \`${prefix}help\``)), 0, user ? [user.id] : []);
+        .addTextDisplayComponents(text(`-# My prefix here is \`${prefix}\`, and many commands also work with \`/\` • Help: \`/help\``)), 0, user ? [user.id] : []);
 }
 
 function tour(client, guildId, name) {

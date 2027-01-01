@@ -61,6 +61,7 @@ const LIST = {
     blackjack: ['blackjack', 'Play Blackjack against the bot', [bet]],
     roulette: ['roulette', 'Bet on a color, even/odd or a number', [option(T.String, 'on', 'red, black, even, odd or a number from 0 to 36', { max_length: 5 }), bet]],
 
+    google: ['google', 'Search something and swipe through pictures', [option(T.String, 'search', 'What are you looking for?', { max_length: 200 })]],
     avatar: ['useravatar', 'Show a profile picture', [optional(member())]],
     userinfo: ['userinfo', 'Show information about a member', [optional(member())]],
     serverinfo: ['serverinfo', 'Show information about this server']

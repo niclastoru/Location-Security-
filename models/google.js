@@ -12,6 +12,7 @@ const lastSearch = new Map();
 const NOT_SAFE = /\b(?:porn\w*|xxx|hentai|nudes?|nackt\w*|naked|sex\w*|boobs?|titten|penis|vagina|pussy|onlyfans|rule ?34|nsfw|gore)\b/i;
 const plain = value => String(value).replace(/([\\*_~`|[\]<>])/g, '\\$1');
 const cut = (value, max) => (value.length > max ? `${value.slice(0, max - 1).replace(/\s+\S*$/, '')} …` : value);
+const linked = (title, url) => `[${plain(title)}](<${url.replace(/[<>\s]/g, encodeURIComponent)}>)`;
 const textBlock = content => new TextDisplayBuilder().setContent(content);
 
 // Links in Knöpfen dürfen höchstens 512 Zeichen haben
@@ -31,12 +32,13 @@ function resultCard(query, result, index, asked, closed = false) {
     const box = new ContainerBuilder().setAccentColor(0x4285F4).addTextDisplayComponents(textBlock([
         `-# 🔍 ${plain(query)}`, `## ${plain(cut(result.title, 150))}`, plain(cut(result.text.replace(/\s*\n+\s*/g, '\n'), 700))
     ].join('\n')));
-    if (result.more.length) box.addTextDisplayComponents(textBlock(`**More results**\n${result.more.map(m => `• [${plain(cut(m.title, 90))}](<${m.url.replace(/[<>\s]/g, encodeURIComponent)}>)`).join('\n')}`));
+    if (result.more.length) box.addTextDisplayComponents(textBlock(`**More results**\n${result.more.map(m => `• ${linked(cut(m.title, 90), m.url)}`).join('\n')}`));
     const row = new ActionRowBuilder();
     if (images.length) {
-        const { image, title } = images[index];
+        const { image, title, page } = images[index];
         box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(image).setDescription(cut(title || query, 200))));
-        if (title) box.addTextDisplayComponents(textBlock(`-# ${plain(cut(title, 120))}`));
+        // Quelle und Lizenz vom Bild stehen auf seiner Seite
+        if (title) box.addTextDisplayComponents(textBlock(`-# 📷 ${page ? linked(cut(title, 120), page) : plain(cut(title, 120))}`));
         if (images.length > 1) {
             const arrow = (id, emoji) => new ButtonBuilder().setCustomId(id).setEmoji(emoji).setStyle(ButtonStyle.Primary).setDisabled(closed);
             row.addComponents(arrow('gg_back', '◀️'),

@@ -33,6 +33,8 @@ async function deleteData(client, supabase, userId, guildId) {
         ['Friend finder', change('match_profiles', { active: false, looking: [], interests: [], about: '' })],
         ['Friend finder', remove('match_choices')],
         ['Invites', change('invite_joins', { inviter_id: null }, 'inviter_id')], ['Invites', remove('invite_bonus')],
+        // gilt für alle Server, also nur löschen, wenn alles weg soll
+        ['Last.fm', () => (guildId ? null : db(supabase.from('lastfm_users').delete().eq('user_id', userId)))],
         ['Reminders', () => removeReminders(client, supabase, userId, guildId)]
     ];
     const failed = new Set();
@@ -79,7 +81,7 @@ async function deleteMyData(message, args, { client, supabase }) {
     const button = (id, label, style) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
     const sent = await message.reply(card(YELLOW, [
         '## 🗑️ Delete my data',
-        '**What gets deleted:** level and XP, coins and bank, message and voice statistics, counting, profile card, marriage, quotes of you, likes, friend finder, your invite count, AFK and reminders.',
+        '**What gets deleted:** level and XP, coins and bank, message and voice statistics, counting, profile card, marriage, quotes of you, likes, friend finder, your invite count, AFK and reminders. "On all servers" also removes your Last.fm name.',
         '', KEPT, '', '⚠️ **This cannot be undone.** Where should I delete it?'
     ].join('\n'), new ActionRowBuilder().addComponents(
         button('dd_guild', 'Only on this server', ButtonStyle.Danger), button('dd_all', 'On all servers', ButtonStyle.Danger), button('dd_no', 'Cancel', ButtonStyle.Secondary))));

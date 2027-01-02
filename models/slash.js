@@ -1,5 +1,6 @@
 // Slash-Commands: führen dieselben Befehle aus wie mit Prefix. Dafür bekommt der Befehl ein Objekt, das wie eine Nachricht aussieht.
 const { ApplicationCommandOptionType: T, ApplicationCommandType, InteractionContextType, ApplicationIntegrationType, PermissionsBitField, Collection, MessageFlags, Events } = require('discord.js');
+const { VOICES } = require('../lib/voices');
 
 // ===================== LISTE =====================
 const option = (type, name, description, extra = {}) => ({ type, name, description, required: true, ...extra });
@@ -45,6 +46,12 @@ const LIST = {
     volume: ['volume', 'Change the volume', [option(T.Integer, 'percent', '0 to 200', { min_value: 0, max_value: 200 })]],
 
     profile: ['profile', 'Show a profile card', [optional(member())]],
+    tts: ['tts', 'Read a text out loud', [option(T.String, 'text', 'What should I say?', { max_length: 300 }),
+        optional(option(T.String, 'voice', 'Which voice?', { choices: Object.entries(VOICES).map(([id, v]) => ({ name: `${v.label} (${v.language})`, value: `--${id}` })) })),
+        optional(option(T.String, 'where', 'Audio file or your voice channel?', { choices: [{ name: 'Audio file', value: '--file' }, { name: 'My voice channel', value: '--vc' }] }))]],
+    tweet: ['tweet', 'Turn your text into a post', [option(T.String, 'text', 'What do you want to post?', { max_length: 280 })]],
+    wanted: ['wanted', 'Make a wanted poster of someone', [optional(member())]],
+    text: ['text', 'Write in a funny style', [option(T.String, 'style', 'Which style?', choice('mock', 'reverse', 'flip', 'clap', 'uwu', 'fancy', 'gothic', 'bubble', 'wide')), option(T.String, 'text', 'Your text', { max_length: 300 })]],
     spotify: ['spotify', 'Show what someone is playing on Spotify', [optional(member())]],
     fm: ['fm', 'Show what someone is listening to (ListenBrainz)', [optional(member())]],
     fmtop: ['fmtop', 'Show the top artists, songs or albums of someone (ListenBrainz)', [

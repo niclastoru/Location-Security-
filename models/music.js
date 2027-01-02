@@ -106,8 +106,10 @@ function next(guildId) {
     queue.abort?.abort();
     queue.panel?.stop();
 
-    if (queue.current && !queue.current.live && !queue.failed && queue.loop === 'song') queue.songs.unshift(queue.current);
-    else if (queue.current && !queue.current.live && !queue.failed && queue.loop === 'queue') queue.songs.push(queue.current);
+    // Radio und Vorgelesenes nie wiederholen
+    const again = queue.current && !queue.current.live && !queue.current.audio && !queue.failed;
+    if (again && queue.loop === 'song') queue.songs.unshift(queue.current);
+    else if (again && queue.loop === 'queue') queue.songs.push(queue.current);
 
     queue.current = queue.songs.shift() || null;
     if (!queue.current) {
@@ -125,7 +127,7 @@ async function start(guildId, queue) {
     queue.abort = abort;
 
     try {
-        const opened = await openSong(song, abort.signal);
+        const opened = song.audio ? new Blob([song.audio]).stream() : await openSong(song, abort.signal);
         if (abort.signal.aborted) return;
         const input = typeof opened === 'string' ? opened : Readable.fromWeb(opened);
         if (typeof input !== 'string') {
@@ -133,9 +135,9 @@ async function start(guildId, queue) {
         }
 
         const resource = createAudioResource(input, { inputType: StreamType.Arbitrary, inlineVolume: true });
-        resource.volume.setVolume(queue.volume);
+        resource.volume.setVolume(song.audio ? 1 : queue.volume);
         queue.player.play(resource);
-        await sendPanel(guildId, queue);
+        if (!song.audio) await sendPanel(guildId, queue);
     } catch (error) {
         if (abort.signal.aborted || queue.current !== song) return; // übersprungen oder gestoppt
         console.error('Playback:', error.message);
@@ -243,6 +245,21 @@ async function enqueue(message, member, found) {
     else if (song.live || queue.current.live) skip(queue);
     return { song };
 }
+
+// Vorlesen (!tts vc). Ergebnis: Fehlertext oder null
+async function sayInVoice(message, { audio, seconds, title }) {
+    const problem = sayInVoice.problem(message.member, message.guild);
+    if (problem) return problem;
+    const { error } = await enqueue(message, message.member, {
+        audio, title, url: 'https://akhibot.com', artist: '', track: title, duration: seconds, source: 'Text to speech', thumbnail: null
+    });
+    return error || null;
+}
+sayInVoice.problem = (member, guild) => {
+    const queue = musicQueues.get(guild.id);
+    const playing = queue?.current && !queue.current.audio;
+    return voiceProblem(member, guild) || (playing ? 'Music is playing. Stop it first, then I can speak.' : null);
+};
 
 async function addSong(message, member, query) {
     const found = await findSong(query);
@@ -454,4 +471,4 @@ const subCommands = {
             '`!play` `!trending` `!radio` `!lyrics`\n`!pause` `!resume` `!skip` `!stop` `!volume`\n`!queue` `!nowplaying` `!shuffle` `!remove` `!clearqueue` `!loop`'), false)
 };
 
-module.exports = { category: 'Music', subCommands, musicQueues };
+module.exports = { category: 'Music', subCommands, musicQueues, sayInVoice };

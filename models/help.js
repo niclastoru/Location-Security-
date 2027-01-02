@@ -5,7 +5,7 @@ const {
 } = require('discord.js');
 
 const ICONS = {
-    Admin: '⚙️', Booster: '🚀', Fun: '🎮', Giveaway: '🎉', Logs: '📋', Moderation: '🛡️', Music: '🎵',
+    Admin: '⚙️', Booster: '🚀', Fun: '🎮', Giveaway: '🎉', Logs: '📋', Moderation: '🛡️', Music: '🎵', Media: '🎬',
     Server: '🌐', Stats: '📈', Tickets: '🎫', Utility: '🔧', Voicemaster: '🎙️', Games: '🎲', Counting: '🔢', Social: '📱', Casino: '🎰', Economy: '💰',
     Leveling: '📊', Settings: '🛠️', Team: '👥', Miscellaneous: '✨', Sticker: '🏷️', Developer: '🧪'
 };

@@ -376,7 +376,7 @@ const subCommands = {
 
     trending: music('Show and play the current charts', ['charts', 'trends', 'hits'], trending, false),
 
-    radio: music('Play a live radio station', ['station', 'fm'], radio, false),
+    radio: music('Play a live radio station', ['station'], radio, false),
 
     lyrics: music('Lyrics of the current song or: lyrics <song>', ['ly', 'songtext'], lyrics, false),
 

@@ -45,6 +45,12 @@ const LIST = {
     volume: ['volume', 'Change the volume', [option(T.Integer, 'percent', '0 to 200', { min_value: 0, max_value: 200 })]],
 
     profile: ['profile', 'Show a profile card', [optional(member())]],
+    spotify: ['spotify', 'Show what someone is playing on Spotify', [optional(member())]],
+    fm: ['fm', 'Show what someone is listening to (ListenBrainz)', [optional(member())]],
+    fmtop: ['fmtop', 'Show the top artists, songs or albums of someone (ListenBrainz)', [
+        optional(option(T.String, 'type', 'Artists, songs or albums?', choice('artists', 'songs', 'albums'))),
+        optional(option(T.String, 'time', 'Which time?', choice('week', 'month', 'year', 'all'))), optional(member())]],
+    fmset: ['fmset', 'Connect your ListenBrainz account', [option(T.String, 'name', 'Your ListenBrainz name, or remove', { max_length: 64 })], { secret: true }],
     level: ['level', 'Show level and XP', [optional(member())]],
     leaderboard: ['leaderboard', 'Show the most active members', [optional(option(T.String, 'type', 'Messages or voice?', choice('messages', 'voice')))]],
     ship: ['ship', 'How well do two people match?', [member('First person'), optional(option(T.User, 'second', 'Second person. Without it: you'))]],
